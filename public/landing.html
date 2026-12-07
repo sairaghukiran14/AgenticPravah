@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pravah — Build AI agent teams that do real work</title>
+  <meta name="description" content="Design multi-agent AI workflows on a visual canvas, connect any tool or MCP server, ground answers in your own documents, and pay only for what runs. Start free.">
+  <meta property="og:title" content="Pravah — Build AI agent teams that do real work">
+  <meta property="og:description" content="Visual multi-agent workflows with tools, MCP, RAG, human approvals and a full audit trail. Pay-as-you-go credits.">
+  <meta name="theme-color" content="#0b0f17">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236d7cff'/%3E%3Cpath d='M7 21c4 0 4-10 9-10s5 10 9 10' fill='none' stroke='%230b1020' stroke-width='2.6' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/css/site.css">
+  <link rel="stylesheet" href="/css/landing.css">
+</head>
+<body class="landing">
+  <header class="nav" id="top">
+    <div class="wrap nav-inner">
+      <a class="brand" href="/" aria-label="Pravah home"><span class="logo" aria-hidden="true"></span>Pravah</a>
+      <nav class="nav-links" aria-label="Main">
+        <a href="#features">Features</a>
+        <a href="#how">How it works</a>
+        <a href="#pricing">Pricing</a>
+        <a href="#security">Security</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="nav-cta">
+        <a class="btn ghost" href="/login" data-auth="out">Sign in</a>
+        <a class="btn primary" href="/login?returnTo=/app" data-auth="out">Start free</a>
+        <a class="btn primary" href="/app" data-auth="in" hidden>Open the app</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- ============================== hero -->
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="dot"></span> Multi-agent AI workflows, built visually</p>
+          <h1>Build AI agent teams that <span class="grad">do real work</span>.</h1>
+          <p class="lede">Drag agents onto a canvas, give each one tools, MCP servers and your documents, and watch them research, write, review and hand off, with a human approval wherever it matters.</p>
+          <div class="hero-cta">
+            <a class="btn primary xl google" href="/auth/google?returnTo=/app" data-google>
+              <svg class="g" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>
+              Start free with Google
+            </a>
+            <a class="btn ghost xl" href="#how">See how it works</a>
+          </div>
+          <ul class="assure">
+            <li><span class="tick"></span><b data-signup-credits>50</b>&nbsp;free credits</li>
+            <li><span class="tick"></span>No card needed</li>
+            <li><span class="tick"></span>Pay in ₹ with UPI or cards</li>
+          </ul>
+        </div>
+
+        <!-- product visual: a live-looking workflow -->
+        <div class="hero-visual" aria-label="A workflow: Research, Write and Review agents with a knowledge base and an approval step">
+          <div class="window">
+            <div class="window-bar"><span></span><span></span><span></span><em>Research → Write → Review</em><b class="live">● Running</b></div>
+            <div class="flow">
+              <svg class="wires" viewBox="0 0 520 300" preserveAspectRatio="none" aria-hidden="true">
+                <path id="w1" d="M95 70 C150 70 150 70 205 70" />
+                <path id="w2" d="M315 70 C370 70 370 150 425 150" />
+                <path id="w3" d="M95 230 C150 230 150 90 205 80" />
+                <path id="w4" d="M315 230 C370 230 370 160 425 160" />
+                <path id="w5" d="M260 105 C260 150 260 160 260 195" />
+                <circle r="4" class="pulse"><animateMotion dur="2.4s" repeatCount="indefinite"><mpath href="#w1"/></animateMotion></circle>
+                <circle r="4" class="pulse p2"><animateMotion dur="2.4s" begin=".8s" repeatCount="indefinite"><mpath href="#w2"/></animateMotion></circle>
+                <circle r="4" class="pulse p3"><animateMotion dur="2.8s" begin=".4s" repeatCount="indefinite"><mpath href="#w3"/></animateMotion></circle>
+                <circle r="4" class="pulse p2"><animateMotion dur="2.2s" begin="1.2s" repeatCount="indefinite"><mpath href="#w5"/></animateMotion></circle>
+                <circle r="4" class="pulse"><animateMotion dur="2.6s" begin="1.6s" repeatCount="indefinite"><mpath href="#w4"/></animateMotion></circle>
+              </svg>
+              <div class="node n-in" style="left:2%;top:15%"><i>Input</i><b>Topic</b><small>“EV charging in Tier-2 cities”</small></div>
+              <div class="node n-kb" style="left:2%;top:68%"><i>Knowledge</i><b>Market reports</b><small>42 docs · hybrid search</small></div>
+              <div class="node n-agent busy" style="left:39%;top:13%"><i>Agent</i><b>Researcher</b><small>web · knowledge_search</small></div>
+              <div class="node n-agent" style="left:39%;top:68%"><i>Agent</i><b>Writer</b><small>Claude Sonnet 5.5</small></div>
+              <div class="node n-gate" style="right:2%;top:42%"><i>Review</i><b>Editor gate</b><small>score ≥ 8 → publish</small></div>
+            </div>
+            <div class="trace">
+              <div><code>rag.retrieve</code> 5 sources · 212ms</div>
+              <div><code>tool.call</code> mcp__github__search_issues</div>
+              <div class="hl"><code>approval.requested</code> write_file → report.md</div>
+              <div><code>credits</code> 3.8 used · 46.2 left</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== works with -->
+    <section class="strip" aria-label="Built on">
+      <div class="wrap strip-inner">
+        <span>Built on</span>
+        <b>Claude models</b><b>Model Context Protocol</b><b>Postgres + pgvector</b><b>Voyage AI retrieval</b><b>Razorpay · UPI</b>
+      </div>
+    </section>
+
+    <!-- ============================== problem → outcome -->
+    <section class="section">
+      <div class="wrap narrow center">
+        <h2>One chatbot can’t run your workflow.<br><span class="muted">A team of agents can.</span></h2>
+        <p class="sub">Real work has steps: gather facts, draft, check, fix, approve. Pravah gives each step its own agent, its own tools and its own limits, then shows you every decision they made.</p>
+      </div>
+      <div class="wrap pillars">
+        <div class="pillar"><span class="num">01</span><h3>Specialists, not one generalist</h3><p>Planner, researcher, writer, critic: each agent has one job, the right model and only the tools it needs.</p></div>
+        <div class="pillar"><span class="num">02</span><h3>Grounded in your data</h3><p>Upload docs once. Agents search them with hybrid semantic + keyword retrieval and cite every source.</p></div>
+        <div class="pillar"><span class="num">03</span><h3>You stay in control</h3><p>Approvals before risky actions, per-run token budgets, credit limits, and a trace of every call.</p></div>
+      </div>
+    </section>
+
+    <!-- ============================== features -->
+    <section class="section alt" id="features">
+      <div class="wrap">
+        <p class="kicker">Everything in one place</p>
+        <h2>From idea to a running agent team in minutes</h2>
+        <div class="features">
+          <article class="feature big">
+            <div class="ficon i-canvas"></div>
+            <h3>Visual multi-agent canvas</h3>
+            <p>Connect Input, Agent, Condition and Output nodes. Run branches in parallel, loop a writer and a critic until the score passes, route on an expression or a model’s yes/no.</p>
+            <ul class="mini"><li>Parallel branches</li><li>Review loops with limits</li><li>Shared memory between agents</li></ul>
+          </article>
+          <article class="feature">
+            <div class="ficon i-tools"></div>
+            <h3>Any tool, any MCP server</h3>
+            <p>Built-in web fetch, files, calculator and memory, plus every tool from MCP servers: GitHub, databases, Slack or your own.</p>
+          </article>
+          <article class="feature">
+            <div class="ficon i-rag"></div>
+            <h3>Advanced RAG</h3>
+            <p>Structure-aware chunking, hybrid vector + full-text search, rank fusion, reranking and cited sources, per collection.</p>
+          </article>
+          <article class="feature">
+            <div class="ficon i-shield"></div>
+            <h3>Human approvals</h3>
+            <p>Mark any tool “ask”. The run pauses and waits for you before a file is written or a write tool is called.</p>
+          </article>
+          <article class="feature">
+            <div class="ficon i-trace"></div>
+            <h3>Live trace &amp; audit log</h3>
+            <p>Watch every model call, tool call and memory write stream in. Account actions go to a tamper-evident audit log.</p>
+          </article>
+          <article class="feature">
+            <div class="ficon i-coin"></div>
+            <h3>Pay only for what runs</h3>
+            <p>Credits are charged per model call by real token usage. Budgets stop runaway runs; no subscription to cancel.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== how it works -->
+    <section class="section" id="how">
+      <div class="wrap">
+        <p class="kicker">How it works</p>
+        <h2>Three steps to your first agent team</h2>
+        <ol class="steps">
+          <li><span>1</span><h3>Sign in with Google</h3><p>Get <b data-signup-credits>50</b> free credits and four ready-made example workflows to run right away.</p></li>
+          <li><span>2</span><h3>Design the team</h3><p>Pick agents from presets, choose a Claude model, grant tools and knowledge collections, set approvals.</p></li>
+          <li><span>3</span><h3>Run and watch</h3><p>Stream the trace live, approve sensitive steps, read the cited output, and re-run with one click.</p></li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ============================== use cases -->
+    <section class="section alt">
+      <div class="wrap">
+        <p class="kicker">What teams build</p>
+        <h2>Workflows that pay for themselves</h2>
+        <div class="cases">
+          <div class="case"><h3>Research → report</h3><p>A researcher gathers sources, a writer drafts, an editor scores and sends it back until it’s good enough to ship.</p><span class="tag">loops · web · citations</span></div>
+          <div class="case"><h3>Answers from your docs</h3><p>Support or sales agents answer from your policies and manuals, citing the exact passage, and say so when the docs don’t cover it.</p><span class="tag">RAG · collections</span></div>
+          <div class="case"><h3>Engineering triage</h3><p>Pull issues through a GitHub MCP server, cluster them, draft fixes and wait for approval before anything is written.</p><span class="tag">MCP · approvals</span></div>
+          <div class="case"><h3>Multi-perspective decisions</h3><p>Optimist, sceptic and pragmatist agents argue in parallel; a synthesiser writes the recommendation.</p><span class="tag">parallel agents</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== pricing -->
+    <section class="section" id="pricing">
+      <div class="wrap">
+        <p class="kicker">Simple, usage-based pricing</p>
+        <h2>Buy credits once. Use them on any model.</h2>
+        <p class="sub">1 credit = ₹1. Credits never expire. You only pay for the tokens your agents use, at the price shown for each model.</p>
+        <div class="plans" id="plans">
+          <div class="plan free">
+            <h3>Free</h3>
+            <p class="price"><b>₹0</b></p>
+            <p class="credits"><b data-signup-credits>50</b> credits on sign-up</p>
+            <ul><li>All features</li><li>Example workflows</li><li>Offline Simulator model</li></ul>
+            <a class="btn ghost block" href="/login?returnTo=/app">Start free</a>
+          </div>
+          <!-- credit packs are rendered from /api/public/config -->
+        </div>
+        <div class="rates">
+          <h3>What a credit buys</h3>
+          <table id="rates"><thead><tr><th>Model</th><th>Input / 1M tokens</th><th>Output / 1M tokens</th></tr></thead><tbody></tbody></table>
+          <p class="fine">A typical agent step (about 3,000 tokens in and 800 out) on Claude Sonnet 5.5 costs about 1.8 credits. Knowledge-base search adds a fraction of a credit.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== security -->
+    <section class="section alt" id="security">
+      <div class="wrap sec-grid">
+        <div>
+          <p class="kicker">Security by design</p>
+          <h2>Your agents run inside guard rails</h2>
+          <p class="sub">Agents can call tools, so the platform is built so that a mistake, or a malicious page an agent reads, can’t do damage behind your back.</p>
+        </div>
+        <ul class="checks">
+          <li><b>Isolated accounts.</b> Every workflow, run, memory and document is scoped to your account at the database query level.</li>
+          <li><b>Least privilege for agents.</b> Tools are granted per agent; hosts, files, memory keys and collections are allow-listed.</li>
+          <li><b>Approvals and budgets.</b> Risky tools wait for a human; token budgets and credit limits stop runaway runs.</li>
+          <li><b>Safe web access.</b> Private and internal network addresses are blocked, with no DNS-rebinding window.</li>
+          <li><b>Tamper-evident audit log.</b> Sign-ins, runs, approvals, purchases and uploads are chained with SHA-256.</li>
+          <li><b>Google sign-in.</b> No passwords to leak; sessions are HttpOnly cookies stored only as hashes.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- ============================== FAQ -->
+    <section class="section" id="faq">
+      <div class="wrap narrow">
+        <p class="kicker center">FAQ</p>
+        <h2 class="center">Questions, answered</h2>
+        <div class="faq">
+          <details><summary>Do I need my own Anthropic API key?</summary><p>No. Runs are billed in credits from your balance. The offline Simulator model is free to explore with.</p></details>
+          <details><summary>What is an MCP server, and can I use mine?</summary><p>The Model Context Protocol lets AI agents use tools from other systems (GitHub, databases, Slack, your own services). Every tool from a connected MCP server appears in the agent inspector and is granted per agent, with approvals and budgets like built-in tools.</p></details>
+          <details><summary>What files can the knowledge base read?</summary><p>Text, Markdown, HTML, CSV and JSON today. Each collection can hold up to 500 documents; agents only search the collections you allow.</p></details>
+          <details><summary>How do credits work?</summary><p>Each model call is charged by the tokens it used, at the per-model rate in the table above. Your balance and every charge are visible in your account. Credits never expire.</p></details>
+          <details><summary>What happens if I run out of credits mid-run?</summary><p>The run stops cleanly at the next model call and the trace says why. Nothing is charged after that. Top up and re-run.</p></details>
+          <details><summary>How do I pay?</summary><p>Through Razorpay Checkout: UPI, cards, netbanking and wallets. Credits are added the moment the payment is confirmed.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== final CTA -->
+    <section class="cta-band">
+      <div class="wrap center">
+        <h2>Your first agent team is two minutes away.</h2>
+        <p>Sign in, open an example workflow, press Run.</p>
+        <a class="btn primary xl" href="/auth/google?returnTo=/app" data-google>Start free with Google</a>
+        <p class="fine"><b data-signup-credits>50</b> free credits · no card needed</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="/"><span class="logo" aria-hidden="true"></span>Pravah</a>
+      <nav aria-label="Footer"><a href="#features">Features</a><a href="#pricing">Pricing</a><a href="/how-it-works.html">Architecture</a><a href="/login">Sign in</a></nav>
+      <p class="fine">© <span id="year"></span> Pravah. Agentic Workflow OS.</p>
+    </div>
+  </footer>
+  <script type="module" src="/js/landing.js"></script>
+</body>
+</html>

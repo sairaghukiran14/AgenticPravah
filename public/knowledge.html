@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Knowledge · Pravah</title>
+  <link rel="stylesheet" href="/css/site.css" />
+</head>
+<body>
+  <header class="shell-top" id="top"></header>
+  <main class="page wrap stack">
+    <div>
+      <h1>Knowledge</h1>
+      <p class="muted">Upload your documents into collections. Agents search them with hybrid retrieval (vector + keyword, fused and reranked) and cite what they used.</p>
+    </div>
+    <div class="kb">
+      <aside class="card">
+        <h2>Collections</h2>
+        <div class="col-list" id="cols"></div>
+        <form id="new-col" class="stack" style="gap:8px">
+          <input type="text" name="name" placeholder="New collection name" maxlength="80" required />
+          <button class="btn ghost small" type="submit">Create collection</button>
+        </form>
+      </aside>
+      <section class="stack">
+        <div class="card" id="empty-state">
+          <div class="empty">Create a collection to start adding documents.</div>
+        </div>
+        <div class="card" id="col-view" hidden>
+          <div class="row between">
+            <div><h2 id="col-name" style="margin:0"></h2><span class="fine" id="col-stats"></span></div>
+            <button class="btn danger small" id="del-col">Delete collection</button>
+          </div>
+          <label class="drop" id="drop" style="display:block;margin-top:16px;cursor:pointer">
+            <input type="file" id="files" multiple accept=".txt,.md,.markdown,.html,.htm,.csv,.json,.xml,.yaml,.yml,.log,.rst,text/*" hidden />
+            <b>Drop files here</b> or click to choose<br />
+            <span class="fine">Text, Markdown, HTML, CSV, JSON, YAML · up to 2M characters each · embedding costs a few credits per MB</span>
+          </label>
+          <details style="margin-top:12px">
+            <summary class="fine" style="cursor:pointer">…or paste text</summary>
+            <form id="paste" class="stack" style="gap:8px;margin-top:10px">
+              <input type="text" name="title" placeholder="Title" required maxlength="200" />
+              <textarea name="text" rows="6" placeholder="Paste text or Markdown" required></textarea>
+              <button class="btn ghost small" type="submit">Add document</button>
+            </form>
+          </details>
+          <table class="tbl" id="docs" style="margin-top:16px"><thead><tr><th>Document</th><th class="num">Chunks</th><th>Added</th><th></th></tr></thead><tbody></tbody></table>
+        </div>
+        <div class="card" id="search-card" hidden>
+          <h2>Try a search</h2>
+          <form id="search" class="row">
+            <input type="search" name="q" placeholder="Ask something your documents answer" style="flex:1;min-width:220px" required />
+            <button class="btn primary small" type="submit">Search</button>
+          </form>
+          <p class="fine" id="search-meta"></p>
+          <div class="hits" id="hits"></div>
+        </div>
+        <div class="card">
+          <h2>Use it in a workflow</h2>
+          <p class="muted">In the workflow editor, select an agent and either turn on <b>Knowledge → Retrieve automatically</b> (the agent gets the best passages before it starts) or grant it the <code>knowledge_search</code> tool so it searches when it decides to. Set the collection ids it may read:</p>
+          <pre class="code-hint" id="hint">Collection ids appear here once you create one.</pre>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/js/knowledge.js"></script>
+</body>
+</html>

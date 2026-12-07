@@ -4,10 +4,18 @@ async function req(method, url, body) {
     headers: body !== undefined ? { 'content-type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
+  if (res.status === 401) {
+    // Session expired or signed out elsewhere: go to sign-in and come back here.
+    location.href = `/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`;
+    throw new Error('Signed out');
+  }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `${method} ${url} failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error(data.error || `${method} ${url} failed (${res.status})`), { status: res.status });
   return data;
 }
+
+export const me = () => req('GET', '/api/me');
+export const logout = () => req('POST', '/auth/logout', {});
 
 export const meta = () => req('GET', '/api/meta');
 export const reloadMcp = () => req('POST', '/api/mcp/reload', {});

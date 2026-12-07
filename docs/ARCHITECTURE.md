@@ -20,6 +20,7 @@
 12. [System design](#12-system-design)
 13. [Review checklist: make sure of these](#13-review-checklist-make-sure-of-these)
 14. [Glossary and file map](#14-glossary-and-file-map)
+15. [SaaS layer: accounts, credits, knowledge and audit](#15-saas-layer-accounts-credits-knowledge-and-audit)
 
 ---
 
@@ -749,6 +750,18 @@ flowchart LR
 | An MCP server reads Pravah's secrets | stdio servers get a minimal environment (`PATH`, `HOME`, locale, temp dirs) plus only the variables you list under `env` | An HTTP server sees whatever headers you configure |
 | An MCP server lies about a tool being read-only | Set `"approval": "always"` on that server in `mcp.json`: every call to any of its tools waits for a human, and no workflow can switch it off (AD-43) | Without that option, `readOnlyHint` comes from the server and a read-only tool starts *without* approval |
 | Prompt injection through MCP tool output | Results are clipped; tools are opt-in per agent; write tools default to *ask* | **Not eliminated**, same as fetched content |
+| One account reads another's workflows, runs, memory, documents or files | Every store is reached through `forUser(id)`; live runs, SSE, approvals and cancels check the owner; per-account workspace folder (AD-46) | A bug in a hand-written admin query |
+| Session theft / fixation | Random 256-bit token, only its SHA-256 stored; `HttpOnly`, `SameSite=Lax`, `Secure` on https; sliding 30-day expiry; sign out everywhere; disabled accounts lose all sessions (AD-47) | A stolen cookie works until it expires or is revoked |
+| OAuth login CSRF / code injection / open redirect | Single-use `state` (10 min), PKCE S256, `nonce`, `iss`/`aud`/`exp`/`email_verified` checks; `returnTo` must be a same-site path | — |
+| Forged or replayed payment | Order amount set by the server; Checkout and webhook signatures checked with constant-time compare; one ledger row per order (unique index); paid amount must match (AD-49) | Razorpay keys on the server are as sensitive as the database |
+| Spending without credits | Start needs ≥ 1 credit (402); meter after every model call stops the run (AD-48) | One call may overshoot |
+| Abuse / brute force | Fixed-window rate limits per IP: sign-in 30/min, run starts 30/min, API 600/min; per-account limit on concurrent runs | Limits are per process (use a shared store when scaling out) |
+| Tampering with history | Hash-chained audit log, verifiable by admins (AD-50) | Database superusers can rewrite the whole chain |
+| XSS / clickjacking on the hosted site | Strict `Content-Security-Policy` (scripts only from self and Razorpay Checkout), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy`, HSTS on https; UI builds DOM with `textContent` | `style-src 'unsafe-inline'` remains for inline layout styles |
+| One account reads another's data through a shared MCP server that keeps state | Account id in `_meta` on every call; `"access": "admins"` per server; server details admin-only (AD-53) | A stateful server that ignores `_meta` and is left open to everyone **does** leak between accounts: review every server in `mcp.json` |
+| Probing for other accounts' objects by id | Every object route answers 404 for ids outside the account; listings and searches are scoped; checked route by route by the security sweep | — |
+| Malformed requests used to find internals | Bad JSON, bad URL encoding, bad ids and oversized bodies get 4xx with a plain message; unexpected errors get a generic 500 and are logged server-side with a request id | — |
+| Hostile uploaded documents | Text-only types (415 otherwise); 2M chars per document; HTML stripped to text; passages are clearly delimited as sources in the prompt | Prompt injection through a document is **not eliminated** (G8) |
 
 ### 9.4 MCP tools
 
@@ -775,7 +788,7 @@ sequenceDiagram
 
 | Aspect | Behaviour |
 |---|---|
-| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. `"approval": "always"` makes every call to that server's tools wait for a human, whatever the workflow says (AD-43). See `mcp.example.json`. |
+| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. `"approval": "always"` makes every call to that server's tools wait for a human, whatever the workflow says (AD-43). `"access": "admins"` limits the server to admin accounts (AD-53). See `mcp.example.json`. |
 | **Transports** | stdio (child process, newline-delimited JSON-RPC) and Streamable HTTP (POST, JSON or SSE replies, `Mcp-Session-Id`). Protocol version `2025-06-18`. |
 | **Naming** | `mcp__<server>__<tool>`, sanitised to `[A-Za-z0-9_-]`, at most 64 characters, made unique. |
 | **Risk** | `annotations.readOnlyHint: true` → `read`; anything else → `write`, which makes the inspector default it to **ask** when you grant it. On an `"approval": "always"` server every tool is `write` and its *ask* box is locked on. |
@@ -819,15 +832,15 @@ All behaviour is observable through one append-only list of events per run (`run
 
 ## 11. Architectural decision log
 
-Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js`, `test/security.test.js` and `test/server.test.js`.
+Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js`, `test/security.test.js`, `test/server.test.js`, `test/saas.test.js`, `test/rag.test.js` and `test/leak.test.js`.
 
 ### Platform and structure
 
-**AD-01 — Zero runtime dependencies (Node ≥ 20 standard library only)**
-- *Why:* nothing to install, audit or keep patched; the whole tool is readable.
-- *Rejected:* Express/Fastify, a bundler, a UI framework.
+**AD-01 — Few runtime dependencies (was: zero; superseded in part by AD-45)**
+- *Why:* little to install, audit or keep patched; the whole tool is readable. The SaaS layer needs a real database, so exactly three vetted packages were added: `pg` (Postgres driver), `@electric-sql/pglite` and `@electric-sql/pglite-pgvector` (embedded Postgres with pgvector for local use and tests). Everything else (router, auth, OAuth, payments, RAG, MCP) is still standard library.
+- *Rejected:* Express/Fastify, an ORM, an auth framework (Passport/NextAuth), a bundler, a UI framework.
 - *Cost:* hand-written router and static server; no ecosystem middleware.
-- *Verify:* `package.json` has no `dependencies`; `npm start` works on a fresh clone.
+- *Verify:* `package.json` lists only those three `dependencies`; `npm ci && npm start` works on a fresh clone with no database installed.
 
 **AD-02 — Vanilla ES modules in the browser, no framework, no build step**
 - *Why:* edit a file and reload; no toolchain. State is small and event-driven (`store.js` pub/sub).
@@ -1066,6 +1079,61 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 - *Why:* the editor is advisory; the server must not trust the client.
 - *Verify:* test `engine: invalid workflow fails fast with a clear message`.
 
+### SaaS: accounts, money, knowledge, audit
+
+**AD-45 — Postgres is the only store; PGlite stands in for it when `DATABASE_URL` is unset**
+- *Why:* accounts, a credit ledger and payments need transactions and unique constraints; RAG needs vectors and full-text search next to the data so one query can filter by account. Postgres + pgvector does all of it. PGlite is the same Postgres compiled to WASM, so local runs and tests use the real SQL with nothing to install.
+- *Rejected:* keep JSON files (no transactions, no isolation guarantees); SQLite + a vector extension (a second SQL dialect to keep in step with production); a separate vector database (a second system to secure and keep consistent with deletes).
+- *Cost:* PGlite is single-connection and slower than a server; production must use a Postgres that has pgvector (Supabase, Neon, RDS, Cloud SQL).
+- *Verify:* `server/db.js`; tests run on in-memory PGlite (`PRAVAH_DB=memory`); migrations are one ordered list recorded in `schema_migrations`.
+
+**AD-46 — Every request is tied to an account; every query is scoped by `user_id`**
+- *Why:* closes G4. A tenant-scoped store (`PgStore.forUser(id)`, `Rag.forUser(id)`) makes "forgot the WHERE clause" impossible in route code: the handler never sees an unscoped store. Run records can only be updated by the account that owns them; live runs, SSE streams, approvals and cancels check ownership; each account gets its own file-tool workspace.
+- *Rejected:* row-level security in Postgres (not available in the same way on PGlite, and harder to test); trusting ids from the client.
+- *Cost:* admin views need their own explicit queries.
+- *Verify:* tests `saas isolation: …` and `rag store: … isolates accounts …`; `rag in runs: …` (another account's agent naming a collection id gets nothing).
+
+**AD-47 — Sign-in is Google OpenID Connect (authorization code + PKCE + nonce), with server-side sessions**
+- *Why:* no passwords to store or reset. The ID token comes straight from Google's token endpoint over TLS in exchange for a code bound to our client secret and a PKCE verifier, so its claims are trusted after checking `iss`, `aud`, `exp`, `nonce` and `email_verified` (per OIDC Core §3.1.3.7, signature checking is optional on this path). Sessions are random 256-bit tokens; the database stores only their SHA-256; the cookie is `HttpOnly`, `SameSite=Lax`, `Secure` on https; 30-day sliding expiry; "sign out everywhere" deletes them all.
+- *Rejected:* JWT session cookies (cannot be revoked); implicit flow; a third-party auth service (another processor of user data).
+- *Cost:* only Google accounts; a development email login exists for local use and is refused when `NODE_ENV=production`.
+- *Verify:* test `saas auth: Google sign-in uses PKCE + state + nonce …`; test `saas auth: sign-up grants credits once …` (cookie flags); test `saas auth: API needs a session …`.
+
+**AD-48 — Money is a ledger in integer millicredits, debited after every model call**
+- *Why:* 1 credit = ₹1; prices per million tokens differ by model, so a call can cost a fraction of a credit. Integers (1 credit = 1000 mc) avoid float drift. Every change is one `UPDATE users SET balance_mc = balance_mc + Δ` plus one `credit_ledger` row in the same transaction, so the balance always equals the ledger sum. A run needs ≥ 1 credit to start (else 402); the engine's meter charges after each `llm.response` and stops the run with `credits.exhausted` when the balance reaches zero.
+- *Rejected:* reserving an estimate up front (estimates are poor for agent loops); charging once at run end (a long run could spend far beyond the balance).
+- *Cost:* one call can overshoot the balance (the balance can go slightly negative; the next run is refused).
+- *Verify:* tests `saas credits: runs are metered into the ledger …` and `saas credits: running out mid-run stops every node and says why`.
+
+**AD-49 — Payments are Razorpay Orders; credits are added only after a verified signature, exactly once**
+- *Why:* the server creates the order (the amount is never taken from the browser). Credits are added on either path: Checkout's handler (HMAC of `order_id|payment_id` with the key secret) or the `payment.captured` / `order.paid` webhook (HMAC of the raw body with the webhook secret). A unique index on the ledger's purchase reference and the `payments.status` transition make the two paths and Razorpay's retries idempotent; the paid amount must match the order.
+- *Rejected:* trusting the browser's success callback without a signature; crediting from the webhook only (slower feedback for the user).
+- *Cost:* refunds are manual (an admin adjustment plus a refund in the Razorpay dashboard).
+- *Verify:* test `saas billing: Razorpay order → checkout signature credits once; webhook is idempotent; bad signatures are refused`.
+
+**AD-50 — The audit log is append-only and hash-chained**
+- *Why:* who did what, when and from where, for every sign-in, run, workflow change, upload, purchase and admin action. Each entry stores `prev_hash` and `hash = SHA-256(canonical entry + prev_hash)`; `meta` is hashed with sorted keys because `jsonb` reorders them. Writers are serialised by a transaction-level advisory lock so the chain never forks. Admins can verify the chain from the Account page.
+- *Rejected:* plain log lines (editable without trace); an external log service only (still useful as a copy, but not required).
+- *Cost:* one serialised insert per audited action (cheap at this scale); someone with database write access can rebuild the whole chain, so ship copies off-box if that matters.
+- *Verify:* test `saas audit: editing, deleting or reordering an entry breaks verification`.
+
+**AD-51 — RAG is hybrid retrieval in Postgres: vector + full-text, fused with RRF, then reranked**
+- *Why:* vectors miss exact terms (ids, error codes, names); keyword search misses paraphrases. Both run in one database, filtered by account and collection: top 40 by pgvector cosine (HNSW) and top 40 by `ts_rank_cd` on `websearch_to_tsquery`, fused with reciprocal-rank fusion (k = 60), the best 24 reranked by Voyage `rerank-2.5`, adjacent chunks of one document merged and neighbours added for context. Chunks are structure-aware (Markdown headings become a path, ~350 tokens, small overlap) and embedded with that heading path in front ("contextual chunk headers"). Embeddings: Voyage `voyage-4`, 1024 dims, with `input_type` document/query.
+- *Rejected:* vector-only search; a hosted vector DB; LLM query rewriting on every search (cost and latency; can be added per agent).
+- *Cost:* without `VOYAGE_API_KEY` a local feature-hashing embedder is used and reranking is skipped, so quality is keyword-like; changing embedding model needs a re-index.
+- *Verify:* tests `rag chunking: …`, `rag store: hybrid search finds the right passage …`, `rag voyage client: …`.
+
+**AD-52 — Agents use the knowledge base two ways, both permissioned per node**
+- *Why:* *auto-retrieve* (node setting `knowledge.autoRetrieve`) searches with the run input before the first model call and adds numbered passages to the system prompt: predictable and cheap. The `knowledge_search` tool lets the model search when and for what it decides, limited to the collections in `permissions.knowledge` (empty = none, `*` = all of the account's). Both emit `rag.retrieve` in the trace and charge embedding/rerank usage to the run.
+- *Rejected:* giving every agent all collections (least privilege matters once documents are private).
+- *Verify:* test `rag in runs: …` (auto, tool, permission refused, other account sees nothing).
+
+**AD-53 — MCP servers are operator-wide; accounts are identified on every call; servers can be admin-only**
+- *Why:* `mcp.json` starts processes on the server, so it stays an operator file (AD-35). One server process serves every account, so a server that keeps state could hand one account's data to another. Two controls: every `tools/call` carries the caller's account id in `_meta` (`"pravah/account"`) so a server can keep accounts apart (the demo server keeps notes per account), and `"access": "admins"` in `mcp.json` limits a server to admin accounts' agents (its tools are hidden from everyone else and refused at call time). Server commands, URLs and errors are visible only to admins, and only admins can reload.
+- *Rejected:* one process per account (cost and process count grow with accounts); trusting every server to be stateless.
+- *Cost:* a stateful server that ignores `_meta` must be set to `"access": "admins"`, or it leaks between accounts. No per-account MCP servers yet (each account bringing its own remote MCP server with OAuth is the next step).
+- *Verify:* tests `sweep mcp: …` and `saas audit: … admin guards`.
+
 ---
 
 ## 12. System design
@@ -1082,13 +1150,13 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 | Safety | Agents can't exceed their grants | Layered deny-by-default checks (§9) |
 | Debuggability | Every decision visible | Event-sourced trace (§10) |
 | Portability | Run anywhere Node ≥ 20 runs | Zero dependencies, JSON files |
-| Testability | Engine testable without a model | Provider injection + Simulator; 79 tests, run in CI on Node 20 and 22 |
+| Testability | Engine testable without a model | Provider injection + Simulator; ~100 tests on in-memory Postgres (PGlite), run in CI on Node 20 and 22 |
 | Durability | Nothing a run did is lost on a crash | Atomic JSON writes for records; an append-only write-ahead log per in-flight run, recovered as `interrupted` on restart |
 | Cost control | A run cannot spend without limit | Per-run token budget, concurrent-run cap, tool-result clipping, truncation warnings |
 
 ### 12.2 Deployment
 
-A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710` (env `PORT`), storing state in `./data` (env `PRAVAH_DATA`), allowing at most 4 concurrent runs (env `PRAVAH_MAX_RUNS`) and sandboxing agents in `./workspace` (env `PRAVAH_WORKSPACE`). There is nothing else to run.
+A **single Node process** serving the landing page, the app, REST and SSE on `127.0.0.1:4710` (env `HOST`, `PORT`). State lives in Postgres (`DATABASE_URL`) or, without it, in embedded PGlite under `./data/pg`; in-flight runs keep a write-ahead log in `./data/wal` (env `PRAVAH_DATA`). At most 4 concurrent runs overall (env `PRAVAH_MAX_RUNS`) and 2 per account; agents' file tools are sandboxed in `./workspace/<account id>` (env `PRAVAH_WORKSPACE`). For a hosted deployment, put it behind a TLS-terminating proxy, set `PUBLIC_URL=https://…` (Secure cookies, HSTS, OAuth redirect) and `PRAVAH_TRUST_PROXY=1`. See §15.
 
 ### 12.3 Concurrency model
 
@@ -1120,6 +1188,12 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | Tool result handed to the model | 16 000 chars, then clipped with a note | engine |
 | Runs kept in RAM | latest 100 finished ones (live runs are never evicted); history list shows ≤ 50 | `server.js` |
 | SSE keep-alive | comment ping every 15 s | `server.js` |
+| Concurrent runs per account | 2 (env `PRAVAH_MAX_RUNS_PER_USER`), then 429 | `server.js` |
+| Rate limits per IP | sign-in 30/min, run starts 30/min, API 600/min (`PRAVAH_AUTH_RATE`, `PRAVAH_RUN_RATE`, `PRAVAH_API_RATE`) | `server.js` |
+| Credits to start a run | ≥ 1 credit, else 402 | `credits.js` |
+| Sessions / OAuth state | 30 days sliding / 10 min, single use | `auth.js` |
+| Knowledge base | 50 collections per account, 500 documents per collection, 2M chars per document, 6 MB upload body, text types only | `rag.js`, `server.js` |
+| Retrieval | 40 vector + 40 keyword candidates, RRF k = 60, rerank top 24, `k` 1–20 passages | `rag.js` |
 
 ### 12.5 Failure modes
 
@@ -1149,7 +1223,7 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | ~~G1~~ | **Fixed** (AD-26): write-ahead log + recovery as `interrupted` | — | Remaining: no fsync, so a power loss can drop the last few events |
 | ~~G2~~ | **Fixed** (AD-31, AD-32): truncation is detected, warned or failed; cut-off tool calls are not run | — | — |
 | ~~G3~~ | **Fixed** (AD-40): one lookup per hop, the socket connects to the checked address | — | — |
-| G4 | No auth; any local process can call the API | Fine on a personal machine, unsafe if exposed | Token or session auth before any network exposure |
+| ~~G4~~ | **Fixed** (AD-46, AD-47): Google sign-in, server-side sessions, per-account scoping | — | Remaining: no 2FA beyond what the Google account has; no organisations/teams yet |
 | ~~G5~~ | **Fixed** (AD-33): per-run token budget, concurrent-run cap | — | Remaining: the budget is **off unless set**, counts tokens not money, and can overshoot by one call |
 | ~~G6~~ | **Fixed** (AD-41): shape check on save, import and run | — | Remaining: unknown fields are let through, not reported |
 | ~~G7~~ | **Fixed** (AD-34): tool results clipped to 16 000 chars for the model | — | Remaining: a fixed limit; no summarisation |
@@ -1232,7 +1306,14 @@ Tick these off to be confident the architecture holds. "Auto" items are covered 
 - [ ] **Manual** — With the `demo` server connected, run the *MCP tools demo* example: `text_stats` runs, `notes_add` waits for your approval, `notes_list` shows the note.
 - [ ] **Auto** — Cross-origin POSTs get 403 and static files cannot escape their folders (`server: …`).
 - [ ] **Manual** — Confirm the server is bound to `127.0.0.1` (startup banner) and you are not port-forwarding it.
-- [ ] **Manual** — Accept or fix G4 (no auth) and G8 (prompt injection) for your threat model.
+- [ ] **Manual** — Accept or mitigate G8 (prompt injection, including through uploaded documents) for your threat model.
+- [ ] **Auto** — Pages and APIs need a session; accounts cannot see each other's data; admin routes refuse non-admins (`saas auth: …`, `saas isolation: …`, `saas audit: …`).
+- [ ] **Auto** — Google sign-in uses PKCE, single-use state and nonce; bad audience or nonce is refused (`saas auth: Google sign-in uses PKCE …`).
+- [ ] **Auto** — Payments credit exactly once through Checkout and webhook; forged signatures are refused (`saas billing: …`).
+- [ ] **Auto** — The audit chain detects edits and deletions (`saas audit: editing, deleting …`).
+- [ ] **Auto** — Every route's sign-in, admin and same-origin rules, cross-account access to every object, the per-account file sandbox, error bodies, static paths, headers, sessions, payments and rate limits (`sweep …` in `test/leak.test.js`; the route list is read from `server.js`, so new routes are covered automatically).
+- [ ] **Manual** — For each server in `mcp.json`: does it keep state or hold credentials? If it does not separate accounts by `_meta["pravah/account"]`, set `"access": "admins"` on it.
+- [ ] **Manual** — In production: `NODE_ENV=production`, `PUBLIC_URL` on https, `PRAVAH_DEV_LOGIN` unset, Razorpay webhook secret set, `PRAVAH_ADMIN_EMAILS` set to your own address only.
 
 ### Operations
 - [ ] **Auto** — A server killed mid-run comes back with that run listed as `interrupted`, trace intact (`server: … crashed run is recovered…`).
@@ -1271,12 +1352,184 @@ npm test      # engine, loops, tools, memory, provider wire format, server secur
 ```text
 shared/   expr.js  graph.js  schema.js  scope.js   used by server and browser
 server/   server.js  engine.js  providers.js  tools.js  memory.js  store.js  runlog.js  mcp.js  seeds.js
-public/   index.html  how-it-works.html  css/  js/ (main store canvas inspector panels run topbar palette util api)
+          db.js (Postgres/PGlite + migrations)  pgstore.js (tenant-scoped store)  auth.js (Google OIDC, sessions)
+          credits.js (pricing, ledger, Razorpay)  audit.js (hash-chained log)  rag.js (chunking, embeddings, hybrid search)  ragtools.js
+public/   landing.html  login.html  index.html (the app, /app)  account.html  knowledge.html  how-it-works.html
+          css/ (app site landing login how)  js/ (main store canvas inspector panels run topbar palette util api
+          site landing login account knowledge how)
 docs/     ARCHITECTURE.md                      this document (also rendered at /how-it-works.html)
-test/     engine.test.js  hardening.test.js  mcp.test.js  security.test.js  server.test.js  docs.test.js  helpers.js
+test/     engine.test.js  hardening.test.js  mcp.test.js  security.test.js  server.test.js  docs.test.js
+          saas.test.js (auth, tenancy, credits, payments, audit)  rag.test.js (chunking, retrieval, agents)
+          leak.test.js (security sweep: every route, cross-account leaks, sandbox, errors, headers, sessions)  helpers.js
 examples/ mcp/demo-server.mjs                  a zero-dependency MCP server to try MCP offline
 mcp.example.json                               template for mcp.json (your MCP servers; git-ignored)
 .github/  workflows/ci.yml                     npm test on Node 20 and 22
-data/     workflows/  runs/  memory/           created at runtime (runs/ also holds *.events.ndjson while a run is live)
-workspace/                                     the only place agent file tools can touch
+data/     pg/  wal/                            embedded database (when no DATABASE_URL) and live-run write-ahead logs
+workspace/<account>/                           the only place an account's agent file tools can touch
 ```
+
+---
+
+## 15. SaaS layer: accounts, credits, knowledge and audit
+
+Pravah runs as a hosted, multi-tenant product: people land on the marketing page, sign in with Google, get free credits, build and run multi-agent workflows on Claude, upload documents for retrieval, and buy more credits with Razorpay. Everything they and the system do lands in a tamper-evident audit log.
+
+### 15.1 Components
+
+```mermaid
+flowchart LR
+  visitor(["Visitor"]) --> landing["Landing page /"]
+  landing --> login["/login"]
+  login -->|"OIDC + PKCE"| google["Google accounts"]
+  google -->|"code"| authmod["auth.js<br/>sessions"]
+  authmod --> app["App /app<br/>editor, runs"]
+  app --> api["REST + SSE<br/>server.js"]
+  api --> scoped["PgStore.forUser<br/>Rag.forUser"]
+  api --> engine["Run engine"]
+  engine -->|"meter each call"| creditmod["credits.js<br/>ledger"]
+  engine --> claude["Claude API"]
+  engine --> mcpsrv["MCP servers"]
+  engine -->|"knowledge_search<br/>auto-retrieve"| ragmod["rag.js<br/>hybrid search"]
+  ragmod --> voyage["Voyage AI<br/>embed + rerank"]
+  account["/account"] -->|"orders"| creditmod
+  creditmod <-->|"Orders, Checkout,<br/>webhook"| razorpay["Razorpay"]
+  scoped --> pgdb[("Postgres + pgvector")]
+  creditmod --> pgdb
+  ragmod --> pgdb
+  api -->|"every action"| auditmod["audit.js<br/>hash chain"]
+  auditmod --> pgdb
+```
+
+### 15.2 Data model (SaaS tables)
+
+```mermaid
+erDiagram
+  USERS ||--o{ SESSIONS : has
+  USERS ||--o{ WORKFLOWS : owns
+  USERS ||--o{ RUNS : owns
+  USERS ||--o{ CREDIT_LEDGER : has
+  USERS ||--o{ PAYMENTS : makes
+  USERS ||--o{ AUDIT_LOG : about
+  USERS ||--o{ RAG_COLLECTIONS : owns
+  RAG_COLLECTIONS ||--o{ RAG_DOCUMENTS : contains
+  RAG_DOCUMENTS ||--o{ RAG_CHUNKS : "split into"
+  USERS {
+    text id PK
+    text email UK
+    text google_sub UK
+    text role
+    bigint balance_mc
+    bool disabled
+  }
+  CREDIT_LEDGER {
+    bigint id PK
+    bigint delta_mc
+    bigint balance_mc
+    text kind
+    text ref
+  }
+  PAYMENTS {
+    text order_id PK
+    text pack_id
+    int amount
+    text status
+  }
+  AUDIT_LOG {
+    bigint id PK
+    text action
+    jsonb meta
+    text prev_hash
+    text hash
+  }
+  RAG_CHUNKS {
+    text id PK
+    text heading
+    text content
+    vector embedding
+    tsvector tsv
+  }
+```
+
+### 15.3 Sign-in
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant S as Pravah
+  participant G as Google
+  B->>S: GET /auth/google?returnTo=/app
+  S->>S: store state, PKCE verifier, nonce (10 min, single use)
+  S-->>B: 302 to Google (code_challenge S256, nonce, state)
+  B->>G: consent
+  G-->>B: 302 /auth/google/callback?code&state
+  B->>S: callback
+  S->>S: consume state (unknown or reused: refuse)
+  S->>G: POST token (code, verifier, client secret)
+  G-->>S: id_token
+  S->>S: check iss, aud, exp, nonce, email_verified
+  S->>S: upsert user (new: grant free credits, seed examples), create session
+  S-->>B: Set-Cookie pravah_session (HttpOnly, SameSite=Lax, Secure) and 302 returnTo
+```
+
+### 15.4 Credits and payments
+
+| Item | Value |
+|---|---|
+| Unit | 1 credit = ₹1 of model usage; stored as integer millicredits |
+| Free credits | `PRAVAH_SIGNUP_CREDITS` (default 50) on first sign-in |
+| Packs | Starter ₹499 → 500 · Builder ₹1,999 → 2,200 · Scale ₹7,999 → 9,600 (`credits.js`) |
+| Model rates | Credits per 1M input / output tokens per model (`DEFAULT_PRICING`, override with `PRAVAH_PRICING_JSON`); shown on the landing page from `/api/public/config` |
+| Knowledge | Embedding and reranking tokens are charged too |
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant S as Pravah
+  participant R as Razorpay
+  B->>S: POST /api/billing/orders {packId}
+  S->>R: create order (amount from the pack, never from the browser)
+  S-->>B: order id, key id
+  B->>R: Checkout (UPI, card, netbanking)
+  R-->>B: payment id, signature
+  B->>S: POST /api/billing/confirm
+  S->>S: HMAC(order|payment) matches? credit once
+  R->>S: webhook payment.captured (HMAC of body)
+  S->>S: already credited: no-op
+```
+
+### 15.5 Advanced RAG pipeline
+
+```mermaid
+flowchart LR
+  upload["Upload<br/>text, md, html, csv, json"] --> norm["Normalise<br/>strip HTML"]
+  norm --> chunk["Chunk by headings<br/>~350 tokens, overlap"]
+  chunk --> ctx["Prefix title and<br/>heading path"]
+  ctx --> emb["Embed<br/>voyage-4, 1024 dims"]
+  emb --> store[("rag_chunks<br/>vector + tsvector")]
+  query(["Agent query"]) --> qemb["Embed query"]
+  qemb --> vec["Top 40 by cosine<br/>HNSW"]
+  query --> kw["Top 40 by ts_rank_cd<br/>websearch syntax"]
+  store --> vec
+  store --> kw
+  vec --> rrf["Reciprocal rank fusion"]
+  kw --> rrf
+  rrf --> rerank["Rerank top 24<br/>rerank-2.5"]
+  rerank --> expand["Merge adjacent,<br/>add neighbours"]
+  expand --> cite["Passages S1..Sn<br/>to the agent"]
+```
+
+### 15.6 Configuration
+
+| Variable | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres with pgvector. Unset: embedded PGlite in `data/pg` (`PRAVAH_DB=memory` for a throwaway one) |
+| `PUBLIC_URL` | Public origin, e.g. `https://pravah.example.com`; https turns on Secure cookies and HSTS |
+| `HOST`, `PORT`, `PRAVAH_TRUST_PROXY` | Bind address and port; trust `X-Forwarded-For` behind a proxy |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | Google sign-in. Redirect URI: `<PUBLIC_URL>/auth/google/callback` |
+| `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET` | Payments. Webhook URL: `<PUBLIC_URL>/api/billing/webhook` (events `payment.captured`, `order.paid`, `payment.failed`) |
+| `VOYAGE_API_KEY` | Embeddings and reranking; without it a local embedder is used and reranking is off |
+| `ANTHROPIC_API_KEY` | Claude models |
+| `PRAVAH_ADMIN_EMAILS` | Comma-separated admin emails |
+| `PRAVAH_SIGNUP_CREDITS`, `PRAVAH_PRICING_JSON` | Free credits; per-model price overrides |
+| `PRAVAH_DEV_LOGIN=1` | Email-only sign-in for local development (refused in production) |
+| `PRAVAH_LOG=off` | Silence the JSON request log (one line per request with id, user, status and time) |

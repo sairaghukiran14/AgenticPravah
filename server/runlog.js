@@ -34,7 +34,7 @@ export class RunLog {
   static attach(dir, run) {
     const log = new RunLog(dir, run.id);
     log.write({
-      kind: 'header', id: run.id, workflowId: run.workflow.id, workflowName: run.workflow.name,
+      kind: 'header', id: run.id, userId: run.userId || null, workflowId: run.workflow.id, workflowName: run.workflow.name,
       input: run.input, startedAt: new Date().toISOString(), workflow: run.workflow,
     });
     for (const ev of run.events) log.write(ev);
@@ -123,12 +123,14 @@ export async function recoverInterruptedRuns(store) {
     const id = n.slice(0, -LOG_SUFFIX.length);
     const file = path.join(dir, n);
     try {
+      const parsed = parseLog(await fs.readFile(file, 'utf8'));
+      // Multi-tenant store: the run goes back to the account that started it (from the log header).
+      const scope = store.forUser ? (parsed.header?.userId ? store.forUser(parsed.header.userId) : null) : store;
       // If the final record exists the run did finish; the log is just a leftover from a crash during cleanup.
-      if (!(await store.read('runs', id))) {
-        const parsed = parseLog(await fs.readFile(file, 'utf8'));
+      if (scope && !(await scope.read('runs', id))) {
         const rec = recordFromLog(parsed);
         rec.id = id;
-        await store.write('runs', id, rec);
+        await scope.write('runs', id, rec);
         recovered.push(id);
       }
       await fs.unlink(file);

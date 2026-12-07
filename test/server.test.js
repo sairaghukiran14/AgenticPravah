@@ -5,20 +5,22 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ROOT, startServer } from './helpers.js';
+import { ROOT, startServer, signIn } from './helpers.js';
 
 let child, base, port, tmp;
+const sessions = new Map(); // base -> api bound to the admin session
 
 before(async () => {
   tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'pravah-srv-'));
   const s = await startServer(path.join(tmp, 'data'));
   ({ proc: child, port, base } = s);
+  sessions.set(base, (await signIn(base)).api);
 });
 after(async () => { child?.kill(); await fs.rm(tmp, { recursive: true, force: true }); });
 
 const api = async (method, url, body, headers = {}, at = base) => {
-  const res = await fetch(at + url, { method, headers: { 'content-type': 'application/json', ...headers }, body: body ? JSON.stringify(body) : undefined });
-  return { status: res.status, body: await res.json().catch(() => null) };
+  if (!sessions.has(at)) sessions.set(at, (await signIn(at)).api);
+  return sessions.get(at)(method, url, body, headers);
 };
 const waitDone = async (id, at = base) => {
   for (let i = 0; i < 100; i++) {
@@ -53,6 +55,7 @@ test('server: cross-origin mutating requests are rejected, same-origin and GET a
 
 test('server: static files cannot escape their directories', async () => {
   assert.equal((await rawGet('/')).status, 200);
+  assert.equal((await rawGet('/js/main.js')).status, 200);
   assert.equal((await rawGet('/shared/graph.js')).status, 200);
   assert.equal((await rawGet('/docs/ARCHITECTURE.md')).status, 200);
   for (const p of ['/%2e%2e/package.json', '/shared/%2e%2e/server/engine.js', '/docs/%2e%2e/package.json', '/../package.json']) {
@@ -70,7 +73,7 @@ test('server: SSE replays history for finished runs and ends the stream', async 
   const { body } = await api('POST', '/api/runs', { workflow: wf('x2', 'run'), input: 'hello' });
   const rec = await waitDone(body.runId);
   assert.equal(rec.status, 'completed');
-  const res = await fetch(`${base}/api/runs/${body.runId}/events`);
+  const res = await fetch(`${base}/api/runs/${body.runId}/events`, { headers: { cookie: (await signIn(base)).cookie } });
   const text = await res.text(); // resolves because the server closes the stream after `event: end`
   const events = [...text.matchAll(/^data: (\{.+\})$/gm)].map((m) => JSON.parse(m[1]));
   assert.equal(events[0].type, 'run.start');
@@ -124,7 +127,7 @@ const waitFor = async (fn, ms = 8000) => {
 
 test('server: concurrent run cap answers 429; a crashed run is recovered as "interrupted" on restart', async () => {
   const data = path.join(tmp, 'crash-data');
-  const s1 = await startServer(data, { PRAVAH_MAX_RUNS: '1' });
+  const s1 = await startServer(data, { PRAVAH_MAX_RUNS: '1', PRAVAH_DB: 'file' });
   let s2;
   try {
     const { body } = await api('POST', '/api/runs', { workflow: approvalWf('wf_crash'), input: 'save the report to r.md' }, {}, s1.base);
@@ -134,16 +137,17 @@ test('server: concurrent run cap answers 429; a crashed run is recovered as "int
     // cap: a second run is refused while the first is live
     const second = await api('POST', '/api/runs', { workflow: approvalWf('wf_crash'), input: 'x' }, {}, s1.base);
     assert.equal(second.status, 429);
-    assert.match(second.body.error, /limit 1/);
+    assert.match(second.body.error, /busy/);
 
     // the write-ahead log is on disk while the run is in flight
-    const logFile = path.join(data, 'runs', `${id}.events.ndjson`);
+    const logFile = path.join(data, 'wal', `${id}.events.ndjson`);
     await waitFor(async () => (await fs.readFile(logFile, 'utf8').catch(() => '')).includes('approval.requested'));
 
     s1.proc.kill('SIGKILL'); // crash: no cleanup code runs
     await new Promise((r) => s1.proc.once('exit', r));
 
-    s2 = await startServer(data);
+    sessions.delete(s1.base);
+    s2 = await startServer(data, { PRAVAH_DB: 'file' });
     assert.match(s2.log(), /Recovered 1 interrupted run/);
     const rec = (await api('GET', `/api/runs/${id}`, null, {}, s2.base)).body;
     assert.equal(rec.status, 'interrupted');
@@ -156,7 +160,7 @@ test('server: concurrent run cap answers 429; a crashed run is recovered as "int
     // finished runs leave no log behind
     const ok = await waitDone((await api('POST', '/api/runs', { workflow: wf('wf_ok', 'run'), input: 'hi' }, {}, s2.base)).body.runId, s2.base);
     assert.equal(ok.status, 'completed');
-    await waitFor(async () => !(await fs.readdir(path.join(data, 'runs'))).some((n) => n.endsWith('.ndjson')));
+    await waitFor(async () => !(await fs.readdir(path.join(data, 'wal'))).some((n) => n.endsWith('.ndjson')));
   } finally {
     s1.proc.kill();
     s2?.proc.kill();

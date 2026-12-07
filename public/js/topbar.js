@@ -2,6 +2,7 @@
 import { h, svg, icon, toast, clear } from './util.js';
 import * as S from './store.js';
 import * as R from './run.js';
+import * as api from './api.js';
 
 const { state } = S;
 
@@ -85,6 +86,38 @@ export function mountTopbar(root) {
     if (menu && !menu.contains(e.target)) closeMenu();
   });
 
+  // ---- account: credits chip + user menu
+  const creditsEl = h('b', null, '–');
+  const creditsChip = h('a', { class: 'credits-chip', href: '/account#buy', title: 'Credit balance. Click to buy more.' }, creditsEl, ' credits');
+  const avatar = h('span', { class: 'avatar' }, '?');
+  let userMenu = null;
+  let me = null;
+  const closeUserMenu = () => { userMenu?.remove(); userMenu = null; };
+  const link = (ic, label, href) => h('a', { class: 'menu-item', href }, icon(ic, 14), label);
+  const userBtn = h('button', { class: 'icon-btn user-btn', title: 'Account', onClick: (e) => {
+    e.stopPropagation();
+    if (userMenu) return closeUserMenu();
+    userMenu = h('div', { class: 'popover menu user-menu' },
+      me ? h('div', { class: 'menu-who' }, h('b', null, me.user.name || me.user.email), h('span', null, me.user.email)) : null,
+      link('doc', 'Knowledge', '/knowledge'),
+      link('settings', 'Account, billing and activity', '/account'),
+      link('doc', 'How it works', '/how-it-works.html'),
+      h('hr'),
+      h('button', { class: 'menu-item', onClick: async () => { await api.logout().catch(() => {}); location.href = '/'; } }, icon('stop', 14), 'Sign out'));
+    root.append(userMenu);
+  } }, avatar);
+  const refreshMe = async () => {
+    try {
+      me = await api.me();
+      creditsEl.textContent = Number(me.balance).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+      creditsChip.classList.toggle('low', me.balance < 5);
+      if (me.user.picture) avatar.replaceChildren(h('img', { src: me.user.picture, alt: '', referrerpolicy: 'no-referrer' }));
+      else avatar.textContent = (me.user.name || me.user.email || '?').trim()[0].toUpperCase();
+    } catch { /* api.js redirects on 401 */ }
+  };
+  document.addEventListener('pointerdown', (e) => { if (userMenu && !userMenu.contains(e.target) && !userBtn.contains(e.target)) closeUserMenu(); });
+  S.on('run:event', (ev) => { if (ev.type === 'run.end' || ev.type === 'credits.exhausted') refreshMe(); });
+
   // ---- reactive bits
   const renderList = () => {
     select.replaceChildren(...state.workflows.map((w) => h('option', { value: w.id, selected: w.id === state.wf?.id }, w.name)));
@@ -131,10 +164,9 @@ export function mountTopbar(root) {
     h('div', { class: 'wf-switch' }, select, nameInput, menuBtn, fileInput),
     h('div', { class: 'hist' }, undoBtn, redoBtn),
     h('div', { class: 'spacer' }),
-    h('a', { class: 'btn ghost how-link', href: '/how-it-works.html', target: '_blank', rel: 'noopener', title: 'Architecture, data flow, how agents start and end, memory, decisions' }, icon('doc', 14), 'How it works'),
-    providerEl, issueChip, saveEl, stopBtn, runBtn,
+    providerEl, issueChip, saveEl, stopBtn, runBtn, creditsChip, userBtn,
   );
-  renderList(); renderValidation(); renderSave(); renderHistory(); renderProvider(); renderRun();
+  renderList(); renderValidation(); renderSave(); renderHistory(); renderProvider(); renderRun(); refreshMe();
 
   return { openRun: togglePopover, closePopover, isPopoverOpen: () => !!pop };
 }

@@ -117,7 +117,7 @@ function toolsSection(node) {
             h('input', { type: 'checkbox', checked: !!g, onChange: (e) => {
               S.updateNode(node.id, (n) => {
                 if (e.target.checked) {
-                  const defaults = { memory_get: ['memoryRead'], memory_list: ['memoryRead'], memory_set: ['memoryWrite'] };
+                  const defaults = { memory_get: ['memoryRead'], memory_list: ['memoryRead'], memory_set: ['memoryWrite'], knowledge_search: ['knowledge'], knowledge_collections: ['knowledge'] };
                   n.config.tools.push({ name: t.name, approval: t.risk === 'write' });
                   for (const key of defaults[t.name] || []) if (!n.config.permissions[key]) n.config.permissions[key] = '*';
                 } else n.config.tools = n.config.tools.filter((x) => x.name !== t.name);
@@ -144,6 +144,7 @@ function toolsSection(node) {
       hasHttp ? field('Allowed hosts', input(cfg.permissions.allowedHosts, (v) => S.updateNode(node.id, (n) => { n.config.permissions.allowedHosts = v; }, `perm:${node.id}`), { placeholder: 'api.github.com, *.wikipedia.org' }), 'Comma separated. Empty = deny all. Private / loopback addresses are always blocked.') : null,
       hasMemRead ? field('Memory keys it may read', input(cfg.permissions.memoryRead, (v) => S.updateNode(node.id, (n) => { n.config.permissions.memoryRead = v; }, `perm:${node.id}`), { placeholder: '* or plan, notes*' }), 'Glob patterns. Empty = none.') : null,
       hasMemWrite ? field('Memory keys it may write', input(cfg.permissions.memoryWrite, (v) => S.updateNode(node.id, (n) => { n.config.permissions.memoryWrite = v; }, `perm:${node.id}`), { placeholder: '* or draft' }), 'Glob patterns. Empty = none.') : null,
+      granted('knowledge_search') || granted('knowledge_collections') ? field('Collections it may search', input(cfg.permissions.knowledge, (v) => S.updateNode(node.id, (n) => { n.config.permissions.knowledge = v; }, `perm:${node.id}`), { placeholder: '* or product-docs, col_…' }), 'Collection names or ids, comma separated. * = all of yours. Empty = none.') : null,
       cfg.tools.some((t) => ['read_file', 'write_file', 'list_files'].includes(t.name))
         ? h('div', { class: 'note' }, icon('shield', 13), `File tools are sandboxed to ${state.meta.workspace}`) : null,
       field('Max tool calls per run', h('input', { type: 'number', min: 0, max: 50, value: cfg.permissions.maxToolCalls ?? 6, onInput: (e) => S.updateNode(node.id, (n) => { n.config.permissions.maxToolCalls = clampInt(e.target.value, 0, 50, 0); }, `perm:${node.id}`) })),
@@ -169,6 +170,32 @@ function lastRunBox(node) {
 }
 
 // ------------------------------------------------------------ node editors
+// Collections are fetched once per page load (and on demand) only to show their names as hints.
+let kbCollections = null;
+function loadCollections(force = false) {
+  if (!kbCollections || force) kbCollections = fetch('/api/rag/collections').then((r) => (r.ok ? r.json() : [])).catch(() => []);
+  return kbCollections;
+}
+function knowledgeSection(node) {
+  const cfg = node.config;
+  const kb = cfg.knowledge || {};
+  const upd = (fn) => S.updateNode(node.id, (n) => { n.config.knowledge ||= {}; fn(n.config.knowledge); }, `kb:${node.id}`);
+  const list = h('div', { class: 'hint' }, 'Loading your collections…');
+  loadCollections().then((cols) => {
+    list.replaceChildren(...(cols.length
+      ? ['Yours: ', ...cols.flatMap((c, i) => [i ? ', ' : '', h('code', { title: `${c.id} · ${c.documentCount} documents` }, c.name)]), ' · ', h('a', { href: '/knowledge', target: '_blank' }, 'manage')]
+      : ['No collections yet. ', h('a', { href: '/knowledge', target: '_blank' }, 'Upload documents'), ' first.']));
+  });
+  return section('Knowledge (RAG)', 'doc', [
+    check('Retrieve automatically before the agent starts', kb.autoRetrieve, (v) => upd((k) => { k.autoRetrieve = v; }), 'Searches the collections with the run input and adds the best passages, numbered [S1]…, to the system prompt'),
+    h('div', { class: 'row2' },
+      field('Collections', input(kb.collections, (v) => upd((k) => { k.collections = v; }), { placeholder: '* or names' })),
+      field('Passages', h('input', { type: 'number', min: 1, max: 20, value: kb.k ?? 5, onInput: (e) => upd((k) => { k.k = clampInt(e.target.value, 1, 20, 5); }) }))),
+    list,
+    h('div', { class: 'note' }, icon('shield', 13), 'For search on demand instead, grant the knowledge_search tool under Tools. Embedding and reranking cost a few credits per search.'),
+  ], { open: !!kb.autoRetrieve || !!cfg.tools?.some((t) => t.name.startsWith('knowledge_')) });
+}
+
 function agentEditor(node) {
   const cfg = node.config;
   cfg.memory ||= { reads: '', writeKey: '', writeMode: 'replace' };
@@ -185,6 +212,7 @@ function agentEditor(node) {
       variableChips(node.id),
     ]),
     section('Tools & permissions', 'tool', [toolsSection(node)], { count: cfg.tools?.length || 0 }),
+    knowledgeSection(node),
     section('Shared memory', 'memory', [
       field('Inject into context', input(cfg.memory.reads, (v) => S.updateNode(node.id, (n) => { n.config.memory.reads = v; }, `mem:${node.id}`), { placeholder: 'plan, notes*' }), 'Keys (globs ok) added to the system prompt when present.'),
       h('div', { class: 'row2' },
