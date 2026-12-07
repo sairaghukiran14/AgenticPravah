@@ -1,4 +1,5 @@
 // Workflow graph model helpers + validation. Shared by server and browser.
+import { checkShape } from './schema.js';
 import { parse, ExprError } from './expr.js';
 
 export const NODE_TYPES = ['input', 'agent', 'condition', 'output'];
@@ -90,9 +91,9 @@ export function validateWorkflow(wf, opts = {}) {
   const err = (message, nodeId) => errors.push({ message, nodeId });
   const warn = (message, nodeId) => warnings.push({ message, nodeId });
 
-  if (!wf || !Array.isArray(wf.nodes) || !Array.isArray(wf.edges)) {
-    return { errors: [{ message: 'Workflow is malformed' }], warnings };
-  }
+  // Shape first: wrong types would otherwise surface as confusing failures mid-run.
+  const shape = checkShape(wf);
+  if (shape.length) return { errors: shape, warnings };
   const ids = new Set(wf.nodes.map((n) => n.id));
   if (ids.size !== wf.nodes.length) err('Duplicate node ids');
 

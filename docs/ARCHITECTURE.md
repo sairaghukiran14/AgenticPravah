@@ -147,6 +147,7 @@ flowchart TB
 | Module | Single responsibility | Does **not** do |
 |---|---|---|
 | `shared/graph.js` | What a valid workflow is: acyclic forward graph, loop rules, validation | Execute anything |
+| `shared/schema.js` | The shape of workflow JSON: types and ranges of settings, node config and edges (`checkShape`, run first by `validateWorkflow`) | Graph rules |
 | `shared/expr.js` | Parse and evaluate condition expressions and calculator math safely | Touch the network, files or JS globals |
 | `shared/scope.js` | Build the variables prompts/expressions can see; render `{{templates}}` | Call models |
 | `server/engine.js` | Run lifecycle, scheduling, agent tool loop, approvals, loops, events | Persist or serve HTTP |
@@ -701,7 +702,7 @@ Access is **deny-by-default and layered**. A tool call must pass every layer:
 |---|---|---|---|
 | 1. Grant | Is this tool ticked on this node? | `engine.callTool` | none granted |
 | 2. Budget | Under `maxToolCalls`? | `engine.callTool` | 8 (UI creates agents with 6) |
-| 3. Approval | Is this tool marked *ask*? Wait for a human | `engine.requestApproval` | `write_file` (risk `write`) defaults to ask |
+| 3. Approval | Is this tool marked *ask*, or is its MCP server set to `"approval": "always"`? Wait for a human | `engine.requestApproval` | `write_file` (risk `write`) defaults to ask |
 | 4. Tool checks | Allowed host? Path inside sandbox? Memory key matches glob? | each tool in `tools.js` | empty list = deny |
 
 Denials never crash the run: the model receives `Permission denied: …` as an error tool result and may adapt, and the denial is recorded as `permission.denied`.
@@ -719,13 +720,14 @@ flowchart LR
   subgraph proc["Pravah process on 127.0.0.1"]
     origin["Origin check on every POST, PUT, DELETE"]
     perms["Grants, budgets, approvals"]
-    guards["Workspace sandbox with symlink check<br/>SSRF guard with DNS check"]
+    guards["Workspace sandbox with symlink check<br/>SSRF guard pinned to the checked address"]
+    shape["Shape check on save and run"]
     evalr["Expression evaluator, no eval"]
     keyenv["API key read from env only"]
   end
   sites -->|"foreign Origin, blocked 403"| origin
   modelout --> perms --> guards
-  wfjson --> evalr
+  wfjson --> shape --> evalr
   fetched -.->|"becomes prompt text: prompt-injection risk"| modelout
 ```
 
@@ -735,7 +737,8 @@ flowchart LR
 |---|---|---|
 | A web page you visit drives the local server (CSRF) | Server binds `127.0.0.1`; non-GET requests with a foreign `Origin` get 403 | A process on your machine can still call the API (no auth) |
 | Model writes outside the workspace | Resolve + `realpath` the deepest existing ancestor; reject `..` and symlink escapes | Anything *inside* `workspace/` is writable once approved |
-| Model fetches internal services (SSRF) | Host allow-list; blocks private/loopback/link-local/CGNAT; re-checks every redirect (≤ 3) | **DNS rebinding**: the name is resolved to check, then resolved again by `fetch` (see §12.6) |
+| Model fetches internal services (SSRF) | Host allow-list; blocks private/loopback/link-local/CGNAT/NAT64 in every spelling; the name is resolved **once** and the socket connects to that checked address (AD-40); every redirect (≤ 3) is checked again the same way | An allowed public host that proxies to internal services is still reachable |
+| Imported or hand-edited workflow JSON with wrong types (strings for numbers, unknown enum values, a `settings` string) | `checkShape` on save, import and run: 400 with every problem listed; the editor shows the same messages per node (AD-41) | Fields the shape check does not know are let through (unused) |
 | Code injection through conditions | Own parser and evaluator; only whitelisted functions; blocks `__proto__`/`constructor`; regex ≤ 200 chars | Pathological regex could be slow on ≤ 100 KB text (ReDoS) |
 | **Prompt injection** via fetched or file content | Tools are opt-in; risky tools can require approval; allow-lists | **Not eliminated.** A fetched page can still try to steer the model. Keep `write_file` on *ask* |
 | API key leakage | Key only in server env; never sent to the browser; not in events | Key sits in process memory/env |
@@ -744,7 +747,7 @@ flowchart LR
 | Oversized requests | 2 MB body cap, workflow size caps | — |
 | An imported workflow starts programs via MCP | MCP servers exist **only** in `mcp.json` on the server; workflow JSON can only *reference* tools by name, and even those must be granted per node | Whoever can edit `mcp.json` can run commands (that is you) |
 | An MCP server reads Pravah's secrets | stdio servers get a minimal environment (`PATH`, `HOME`, locale, temp dirs) plus only the variables you list under `env` | An HTTP server sees whatever headers you configure |
-| An MCP server lies about a tool being read-only | — | **Residual:** `readOnlyHint` comes from the server. A read-only tool starts *without* approval; tick *ask* if you do not trust the server |
+| An MCP server lies about a tool being read-only | Set `"approval": "always"` on that server in `mcp.json`: every call to any of its tools waits for a human, and no workflow can switch it off (AD-43) | Without that option, `readOnlyHint` comes from the server and a read-only tool starts *without* approval |
 | Prompt injection through MCP tool output | Results are clipped; tools are opt-in per agent; write tools default to *ask* | **Not eliminated**, same as fetched content |
 
 ### 9.4 MCP tools
@@ -772,10 +775,10 @@ sequenceDiagram
 
 | Aspect | Behaviour |
 |---|---|
-| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. See `mcp.example.json`. |
+| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. `"approval": "always"` makes every call to that server's tools wait for a human, whatever the workflow says (AD-43). See `mcp.example.json`. |
 | **Transports** | stdio (child process, newline-delimited JSON-RPC) and Streamable HTTP (POST, JSON or SSE replies, `Mcp-Session-Id`). Protocol version `2025-06-18`. |
 | **Naming** | `mcp__<server>__<tool>`, sanitised to `[A-Za-z0-9_-]`, at most 64 characters, made unique. |
-| **Risk** | `annotations.readOnlyHint: true` → `read`; anything else → `write`, which makes the inspector default it to **ask** when you grant it. |
+| **Risk** | `annotations.readOnlyHint: true` → `read`; anything else → `write`, which makes the inspector default it to **ask** when you grant it. On an `"approval": "always"` server every tool is `write` and its *ask* box is locked on. |
 | **Results** | Text blocks are joined; images and audio are replaced by a short placeholder; `isError: true` becomes a tool error the model can react to. The 16 000-char clipping applies. |
 | **Failures** | A server that will not start or crashes shows its error (and last stderr lines) in *Workflow → MCP servers*; the next call reconnects once. A granted tool that is missing at run time emits `tool.unavailable` and a run warning, and the editor warns before you run. |
 | **Timeouts and cancel** | 30 s for protocol requests, 60 s per tool call (`timeoutMs` per server). Stop, the token budget or a node failure sends `notifications/cancelled` to the server. |
@@ -816,7 +819,7 @@ All behaviour is observable through one append-only list of events per run (`run
 
 ## 11. Architectural decision log
 
-Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js` and `test/server.test.js`.
+Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js`, `test/security.test.js` and `test/server.test.js`.
 
 ### Platform and structure
 
@@ -841,7 +844,7 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 **AD-04 — A workflow is plain, portable JSON (nodes + edges + settings)**
 - *Why:* export/import, diffing, versioning, tests can build workflows as literals.
 - *Rejected:* a database schema; a code-first DSL.
-- *Cost:* no schema enforcement beyond `validateWorkflow` and size caps (see §12.6).
+- *Cost:* the format is checked by hand-written code (`shared/schema.js`, AD-41) rather than a JSON Schema document.
 - *Verify:* Workflow menu → Export JSON; import it back.
 
 ### Execution semantics
@@ -956,6 +959,35 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 - *Cost:* no OAuth flow for remote servers; protocol changes must be followed by hand.
 - *Verify:* tests `mcp stdio: …` and `mcp http: JSON and SSE replies, session id, auth header`.
 
+**AD-40 — `http_fetch` resolves a name once and connects to exactly that address**
+- *Why:* checking a name with one DNS lookup and then letting `fetch` resolve it again leaves a window in which a hostile DNS server answers "public" for the check and "10.0.0.1" for the connection (DNS rebinding, G3). The request now goes through `node:http`/`https` with a custom `lookup` that resolves, rejects the request if **any** answer is private, and hands the socket the address it just checked. TLS still verifies the certificate for the original host name. Redirects go through the same path, hop by hop.
+- *Rejected:* `fetch` with a pre-check (the race above); resolving to an IP and requesting `https://<ip>` (breaks TLS host checks and virtual hosting); an outbound proxy (an extra moving part for a local app).
+- *Cost:* `accept-encoding: identity` (no compressed bodies); the 100 KB cap is applied while reading, so a larger body is cut, not refused.
+- *Verify:* tests `G3 http_fetch: …` (six), including a resolver that answers public then private.
+
+**AD-41 — Workflow JSON is shape-checked on save, import and run, with one message per problem**
+- *Why:* imported or hand-edited JSON with `"maxTokens": "2048"` or `"onError": "explode"` used to be stored and then failed somewhere in the middle of a run. `checkShape` (in `shared/`, so the editor and the server agree) checks types, enums and ranges of workflow settings, node config and edges; `validateWorkflow` runs it first. Save, import and run answer 400 with the list; `/api/validate` returns them as validation errors with node ids so the canvas can highlight them. The editor's number fields clamp to the same ranges, so autosave never stores something the server would refuse.
+- *Rejected:* JSON Schema plus a validator library (a dependency, and its messages are not written for users); silently coercing values (hides mistakes in imported files).
+- *Cost:* the rules live in code; a new config field needs a line in `schema.js`.
+- *Verify:* tests `G6 schema: …` (three), `G6 server: …` and `G6 engine: …`.
+
+**AD-42 — Example workflows are offered once per install, tracked in `data/seeds.json`**
+- *Why:* seeding only an empty `data/workflows` meant new examples (like *MCP tools demo*) never reached existing installs (G11). Each start writes every example whose id is not in `seeds.json` and records it. An example you deleted is not brought back, and a workflow of yours with the same id is never overwritten. Installs from before tracking are treated as having been offered the original three.
+- *Rejected:* a version number for the whole seed set (cannot tell a deleted example from a new one); overwriting examples with newer versions (would destroy your edits).
+- *Cost:* improvements to an example you already have do not reach you; delete it and remove its id from `seeds.json` to get the new one.
+- *Verify:* tests `G11 seeds: …` (four).
+
+**AD-43 — `"approval": "always"` per MCP server is an operator control the workflow cannot override**
+- *Why:* `readOnlyHint` is self-reported (AD-37, G12). Whoever runs Pravah decides in `mcp.json` that a server is not trusted; then every tool of that server is risk `write`, carries `requireApproval`, and the engine asks a human before every call even if the workflow grant says `approval: false`. The inspector shows a locked *always* box and the server panel an *always ask* badge.
+- *Rejected:* a per-workflow setting (an imported workflow could turn it off); trusting a server-provided list of safe tools.
+- *Cost:* every call of that server waits for you, read-only ones included.
+- *Verify:* tests `G12 mcp config: …`, `G12 approval "always": …` and `G12 default servers …`.
+
+**AD-44 — A run's persistent memory is written before its record, and readers wait for that write**
+- *Why:* a run showed `completed` a moment before its memory reached disk, so a run started right after could begin without the previous run's memory (seen as a flaky test). The write is now registered before anyone can observe the final status; starting a run of the same workflow and `GET`/`DELETE …/memory` wait for it.
+- *Cost:* none measurable; the wait is one small file write.
+- *Verify:* test `server: persistent memory is saved at run end and seeds the next run`.
+
 ### Memory
 
 **AD-21 — Shared memory is a blackboard with glob-based read/write permissions, versioned, last-write-wins**
@@ -1050,7 +1082,7 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 | Safety | Agents can't exceed their grants | Layered deny-by-default checks (§9) |
 | Debuggability | Every decision visible | Event-sourced trace (§10) |
 | Portability | Run anywhere Node ≥ 20 runs | Zero dependencies, JSON files |
-| Testability | Engine testable without a model | Provider injection + Simulator; 60 tests, run in CI on Node 20 and 22 |
+| Testability | Engine testable without a model | Provider injection + Simulator; 79 tests, run in CI on Node 20 and 22 |
 | Durability | Nothing a run did is lost on a crash | Atomic JSON writes for records; an append-only write-ahead log per in-flight run, recovered as `interrupted` on restart |
 | Cost control | A run cannot spend without limit | Per-run token budget, concurrent-run cap, tool-result clipping, truncation warnings |
 
@@ -1076,7 +1108,8 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | Loop iterations | 3 default, 20 max per loop edge; `maxNodeRuns` 500 per run | `graph.js`, engine |
 | Shared memory value / key | 200 000 chars / 120 chars | `memory.js` |
 | Memory injected into context | 6000 chars per key | engine |
-| `http_fetch` | 100 KB body, 10 s timeout, ≤ 3 redirects | `tools.js` |
+| `http_fetch` | 100 KB body, 10 s timeout, ≤ 3 redirects, one DNS lookup per hop | `tools.js` |
+| Workflow fields | `maxParallel` 1–64, `maxTokens` 1–128 000, `temperature` 0–1, `maxToolCalls` 0–50, names ≤ 120 chars, prompts ≤ 100 000 chars | `schema.js` |
 | MCP | 30 s per protocol request, 60 s per tool call (`timeoutMs`), 3 s wait for servers at startup (they keep connecting after), 20 pages of `tools/list` | `mcp.js` |
 | File read / write | 200 KB | `tools.js` |
 | Expression / regex length | 2000 / 200 chars | `expr.js` |
@@ -1107,6 +1140,7 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | Token budget exceeded | `budget.exceeded`; all in-flight nodes aborted; run `failed` | Raise the budget or make the workflow cheaper |
 | Too many runs at once | `POST /api/runs` answers 429 with the limit | Wait, Stop a run, or raise `PRAVAH_MAX_RUNS` |
 | Corrupt JSON file | Skipped in listings (a direct `GET` of it errors) | Delete the file |
+| Workflow with wrong types saved, imported or run | 400 listing every problem; nothing is stored; a stored one that went bad fails at run start with the same messages | Fix the fields named in the message |
 
 ### 12.6 Known gaps and risks (be aware of these)
 
@@ -1114,16 +1148,16 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 |---|---|---|---|
 | ~~G1~~ | **Fixed** (AD-26): write-ahead log + recovery as `interrupted` | — | Remaining: no fsync, so a power loss can drop the last few events |
 | ~~G2~~ | **Fixed** (AD-31, AD-32): truncation is detected, warned or failed; cut-off tool calls are not run | — | — |
-| G3 | DNS rebinding window in `http_fetch` | A hostile DNS server could answer differently the second time | Connect to the validated IP (custom agent/`lookup`) |
+| ~~G3~~ | **Fixed** (AD-40): one lookup per hop, the socket connects to the checked address | — | — |
 | G4 | No auth; any local process can call the API | Fine on a personal machine, unsafe if exposed | Token or session auth before any network exposure |
 | ~~G5~~ | **Fixed** (AD-33): per-run token budget, concurrent-run cap | — | Remaining: the budget is **off unless set**, counts tokens not money, and can overshoot by one call |
-| G6 | Workflow `config` is not schema-validated | Odd JSON can cause confusing runtime errors | Add JSON-schema validation at save/run |
+| ~~G6~~ | **Fixed** (AD-41): shape check on save, import and run | — | Remaining: unknown fields are let through, not reported |
 | ~~G7~~ | **Fixed** (AD-34): tool results clipped to 16 000 chars for the model | — | Remaining: a fixed limit; no summarisation |
 | G8 | Prompt injection through fetched content is mitigated, not solved | Agent could be steered by hostile pages | Keep write tools on *ask*; keep host allow-lists tight |
 | G9 | Live Anthropic API not exercised in this repo | Wire format is tested against a fake only | Run one real workflow with a key before relying on it |
 | G10 | Parallel writers to one memory key race | Non-deterministic final value | Use `append` or separate keys; or add compare-and-set |
-| G11 | Seeds are only created when `data/workflows` is empty | New example workflows never reach existing installs | Versioned seeding |
-| G12 | MCP: only tools are supported; no OAuth for remote servers; `readOnlyHint` is trusted for the approval default | Some servers' features are unusable; a dishonest server could skip the default approval | Add resources/prompts when there is UI for them; OAuth; per-server "always ask" option |
+| ~~G11~~ | **Fixed** (AD-42): examples are offered once per install | — | Remaining: updates to an example you already have are not delivered |
+| G12 | **Partly fixed** (AD-43): `"approval": "always"` per server. Still: only tools are supported; no OAuth for remote servers; without the option `readOnlyHint` is trusted for the approval default | Some servers' features are unusable; an untrusted server needs the option set | Add resources/prompts when there is UI for them; OAuth |
 
 ### 12.7 Scale-out path (not built; for planning)
 
@@ -1190,10 +1224,15 @@ Tick these off to be confident the architecture holds. "Auto" items are covered 
 - [ ] **Auto** — Ungranted tools, budgets, approvals, sandbox escapes and SSRF targets are all rejected (see AD-15…AD-20).
 - [ ] **Auto** — MCP tools obey the same grants, approvals and clipping; a workflow cannot start MCP servers; MCP child processes do not see Pravah's secrets (AD-35…AD-38).
 - [ ] **Manual** — Copy `mcp.example.json` to `mcp.json`, press *Reload* in *Workflow → MCP servers*: `demo` is green with 3 tools. Grant `notes_add` to an agent and confirm it starts as *ask*.
-- [ ] **Manual** — Decide whether you trust each MCP server's read-only claims, or tick *ask* on all its tools (G12).
+- [ ] **Auto** — `http_fetch` connects only to the address it checked; rebinding, private answers and bad redirects are refused (`G3 http_fetch: …`).
+- [ ] **Auto** — Workflows with wrong types are refused on save, import and run with a list of problems (`G6 …`).
+- [ ] **Auto** — New examples reach existing installs; deleted or edited ones are left alone (`G11 seeds: …`).
+- [ ] **Auto** — `"approval": "always"` makes every call of that server wait for a human, whatever the grant says (`G12 …`).
+- [ ] **Manual** — Decide, per MCP server, whether you trust its read-only claims; if not, set `"approval": "always"` on it in `mcp.json` (G12).
+- [ ] **Manual** — With the `demo` server connected, run the *MCP tools demo* example: `text_stats` runs, `notes_add` waits for your approval, `notes_list` shows the note.
 - [ ] **Auto** — Cross-origin POSTs get 403 and static files cannot escape their folders (`server: …`).
 - [ ] **Manual** — Confirm the server is bound to `127.0.0.1` (startup banner) and you are not port-forwarding it.
-- [ ] **Manual** — Accept or fix G3 (DNS rebinding), G4 (no auth) and G8 (prompt injection) for your threat model.
+- [ ] **Manual** — Accept or fix G4 (no auth) and G8 (prompt injection) for your threat model.
 
 ### Operations
 - [ ] **Auto** — A server killed mid-run comes back with that run listed as `interrupted`, trace intact (`server: … crashed run is recovered…`).
@@ -1230,11 +1269,11 @@ npm test      # engine, loops, tools, memory, provider wire format, server secur
 | **Simulator** | The offline model provider used for demos and tests |
 
 ```text
-shared/   expr.js  graph.js  scope.js          used by server and browser
+shared/   expr.js  graph.js  schema.js  scope.js   used by server and browser
 server/   server.js  engine.js  providers.js  tools.js  memory.js  store.js  runlog.js  mcp.js  seeds.js
 public/   index.html  how-it-works.html  css/  js/ (main store canvas inspector panels run topbar palette util api)
 docs/     ARCHITECTURE.md                      this document (also rendered at /how-it-works.html)
-test/     engine.test.js  hardening.test.js  mcp.test.js  server.test.js  docs.test.js
+test/     engine.test.js  hardening.test.js  mcp.test.js  security.test.js  server.test.js  docs.test.js  helpers.js
 examples/ mcp/demo-server.mjs                  a zero-dependency MCP server to try MCP offline
 mcp.example.json                               template for mcp.json (your MCP servers; git-ignored)
 .github/  workflows/ci.yml                     npm test on Node 20 and 22

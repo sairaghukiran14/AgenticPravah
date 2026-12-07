@@ -8,11 +8,12 @@ import { Store, validId } from './store.js';
 import { Run } from './engine.js';
 import { createTools, describeTools } from './tools.js';
 import { listModels, providerStatus, modelAvailable } from './providers.js';
-import { SEED_WORKFLOWS } from './seeds.js';
+import { applySeeds } from './seeds.js';
 import { Memory } from './memory.js';
 import { RunLog, recoverInterruptedRuns } from './runlog.js';
 import { McpManager } from './mcp.js';
 import { validateWorkflow, emptyWorkflow } from '../shared/graph.js';
+import { checkShape } from '../shared/schema.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT) || 4710;
@@ -64,10 +65,20 @@ function sameOrigin(req) {
   try { return new URL(origin).host === req.headers.host; } catch { return false; }
 }
 
-function normalizeWorkflow(w) {
+// strict (save and run): wrong types or out-of-range values are refused with every problem listed,
+// so bad imported JSON never reaches the store or the engine. /api/validate is lenient and reports
+// the same problems as validation errors instead.
+function normalizeWorkflow(w, { strict = true } = {}) {
   if (!w || typeof w !== 'object') throw new HttpError(400, 'Workflow body required');
   if (!Array.isArray(w.nodes) || !Array.isArray(w.edges)) throw new HttpError(400, 'Workflow needs nodes[] and edges[]');
   if (w.nodes.length > 200 || w.edges.length > 600) throw new HttpError(400, 'Workflow too large');
+  if (strict) {
+    const problems = checkShape(w);
+    if (problems.length) {
+      const list = problems.slice(0, 10).map((p) => p.message).join('; ');
+      throw new HttpError(400, `Invalid workflow: ${list}${problems.length > 10 ? ` (and ${problems.length - 10} more)` : ''}`);
+    }
+  }
   return {
     id: w.id,
     name: String(w.name || 'Untitled workflow').slice(0, 120),
@@ -82,6 +93,18 @@ function normalizeWorkflow(w) {
 // ------------------------------------------------------------ run management
 const isLive = (r) => r.status === 'running' || r.status === 'pending';
 
+// Persistent memory is written after a run finishes. A run that starts (or a read that arrives)
+// in that window waits for the write, so it never sees the previous run's memory as missing.
+const memoryWrites = new Map(); // workflowId -> Promise
+const memorySettled = (id) => memoryWrites.get(id) || Promise.resolve();
+function trackMemoryWrite(id, write) {
+  // Registered synchronously when the run settles, before any request can observe its final status.
+  const p = memorySettled(id).then(write);
+  const settled = p.catch(() => {}).then(() => { if (memoryWrites.get(id) === settled) memoryWrites.delete(id); });
+  memoryWrites.set(id, settled);
+  return p;
+}
+
 async function startRun(workflow, input) {
   const wf = normalizeWorkflow(workflow);
   const live = [...runs.values()].filter(isLive).length;
@@ -89,6 +112,7 @@ async function startRun(workflow, input) {
     throw new HttpError(429, `${live} runs are already in progress (limit ${MAX_LIVE_RUNS}). Wait for one to finish or stop one. Change the limit with PRAVAH_MAX_RUNS.`);
   }
   const persistent = wf.settings.memoryScope === 'persistent' && validId(wf.id);
+  if (persistent) await memorySettled(wf.id);
   const persisted = persistent ? (await store.read('memory', wf.id)) || {} : {};
   const seeded = new Memory(wf.seedMemory);
   const initialMemory = { ...seeded.toJSON(), ...persisted }; // persisted values win over seeds
@@ -100,9 +124,9 @@ async function startRun(workflow, input) {
   run.start()
     .then(async () => {
       try {
+        if (persistent && run.status !== 'failed') await trackMemoryWrite(wf.id, () => store.write('memory', wf.id, run.memory.toJSON()));
         await store.write('runs', run.id, run.toRecord());
         await log.discard(); // only once the final record is safely on disk
-        if (persistent && run.status !== 'failed') await store.write('memory', wf.id, run.memory.toJSON());
       } catch (e) { console.error('persist failed:', e.message); }
     })
     .catch((e) => { console.error('run crashed:', e); run.finish('failed', e.message); });
@@ -166,10 +190,10 @@ route('DELETE', '/api/workflows/:id', async ({ params }) => {
   return { ok: true };
 });
 
-route('POST', '/api/validate', async ({ body }) => validateWorkflow(normalizeWorkflow(body), { modelAvailable, toolAvailable: (n) => tools.has(n) }));
+route('POST', '/api/validate', async ({ body }) => validateWorkflow(normalizeWorkflow(body, { strict: false }), { modelAvailable, toolAvailable: (n) => tools.has(n) }));
 
-route('GET', '/api/workflows/:id/memory', async ({ params }) => (await store.read('memory', params.id)) || {});
-route('DELETE', '/api/workflows/:id/memory', async ({ params }) => { await store.remove('memory', params.id); return { ok: true }; });
+route('GET', '/api/workflows/:id/memory', async ({ params }) => { await memorySettled(params.id); return (await store.read('memory', params.id)) || {}; });
+route('DELETE', '/api/workflows/:id/memory', async ({ params }) => { await memorySettled(params.id); await store.remove('memory', params.id); return { ok: true }; });
 
 route('POST', '/api/runs', async ({ body }) => {
   let wf = body.workflow;
@@ -286,10 +310,8 @@ async function main() {
   for (const e of ms.errors) console.log(`  MCP config: ${e}`);
   for (const s of ms.servers) console.log(`  MCP ${s.name.padEnd(12)}:  ${s.status}${s.status === 'ready' ? ` (${s.toolCount} tools)` : s.error ? ` — ${s.error}` : ''}`);
   for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { mcp.closeAll(); process.exit(0); });
-  if ((await store.list('workflows', { limit: 1 })).length === 0) {
-    for (const wf of SEED_WORKFLOWS) await store.write('workflows', wf.id, wf);
-    console.log(`Seeded ${SEED_WORKFLOWS.length} example workflows`);
-  }
+  const added = await applySeeds(store);
+  if (added.length) console.log(`Added ${added.length} example workflow(s): ${added.join(', ')}`);
   server.listen(PORT, HOST, () => {
     console.log(`\n  Agentic Pravah  →  http://${HOST}:${PORT}`);
     console.log(`  Anthropic key   :  ${process.env.ANTHROPIC_API_KEY ? 'set' : 'not set (Simulator model only)'}`);

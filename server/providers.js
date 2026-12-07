@@ -62,6 +62,20 @@ const mockProvider = {
         { type: 'tool_use', id: uid('tu'), name: 'write_file', input: { path: save[1], content: body } },
       ], 'tool_use');
     }
+    // 2b) MCP tools: call each granted one once, in order, filling text fields with the task
+    //     (lets the "MCP tools demo" example run offline against examples/mcp/demo-server.mjs).
+    const nextMcp = tools.find((t) => t.name.startsWith('mcp__') && !used.has(t.name));
+    if (nextMcp) {
+      const input = {};
+      for (const [k, s] of Object.entries(nextMcp.input_schema?.properties || {})) {
+        if (s?.type === 'string') input[k] = userText.trim().slice(0, 500);
+        else if (s?.type === 'number' || s?.type === 'integer') input[k] = 1;
+      }
+      return reply([
+        { type: 'text', text: `Using ${nextMcp.name}.` },
+        { type: 'tool_use', id: uid('tu'), name: nextMcp.name, input },
+      ], 'tool_use');
+    }
     // 3) classifier / judge behaviours
     if (/answer with exactly (yes|"yes")/i.test(system)) {
       const sum = [...userText].reduce((a, c) => a + c.charCodeAt(0), 0);

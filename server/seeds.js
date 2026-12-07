@@ -1,5 +1,9 @@
-// Example workflows created on first start. They use the offline Simulator model so
-// everything runs without an API key; switch agents to a Claude model for real output.
+// Example workflows. They use the offline Simulator model so everything runs without an API key;
+// switch agents to a Claude model for real output. applySeeds() adds new examples to existing
+// installs too (see the end of this file); a seed id, once offered, is never written again.
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
 const SIM = 'mock/simulator';
 
 const agent = (id, name, x, y, cfg) => ({
@@ -92,4 +96,51 @@ export const SEED_WORKFLOWS = [
     ],
     edges: [edge('e1', 'in', 'analyst'), edge('e2', 'analyst', 'out')],
   },
+  {
+    id: 'wf_mcp_demo',
+    name: 'MCP tools demo',
+    description: 'An agent uses tools from an MCP server: text_stats runs freely, notes_add (a write) asks for your approval. Needs the "demo" server from mcp.example.json — copy it to mcp.json and restart.',
+    settings: { memoryScope: 'run', onError: 'stop', maxParallel: 4 },
+    seedMemory: {},
+    nodes: [
+      { id: 'in', type: 'input', name: 'Text', x: 40, y: 160, config: { defaultInput: 'MCP lets an agent use tools from any server. This one counts words and keeps notes. Approve the note to see a write tool pause the run.' } },
+      agent('librarian', 'Librarian', 340, 160, {
+        systemPrompt: 'You are a librarian. Measure the text with text_stats, file a one-line note about it with notes_add, then list the notes.',
+        tools: [{ name: 'mcp__demo__text_stats', approval: false }, { name: 'mcp__demo__notes_add', approval: true }, { name: 'mcp__demo__notes_list', approval: false }],
+        permissions: { allowedHosts: '', maxToolCalls: 4, memoryRead: '', memoryWrite: '' },
+      }),
+      { id: 'out', type: 'output', name: 'Summary', x: 660, y: 160, config: { template: '{{inputs}}' } },
+    ],
+    edges: [edge('e1', 'in', 'librarian'), edge('e2', 'librarian', 'out')],
+  },
 ];
+
+// Installs from before seed tracking received exactly these; treat them as already offered.
+const LEGACY_SEED_IDS = ['wf_research_review', 'wf_perspectives', 'wf_tools_approval'];
+
+/**
+ * Write any example workflow this install has not been offered yet. Offered ids are recorded in
+ * data/seeds.json, so an example the user deleted is not brought back, and an existing workflow
+ * with the same id (the user's edits) is never overwritten. Returns the ids written.
+ */
+export async function applySeeds(store, seeds = SEED_WORKFLOWS) {
+  const metaFile = path.join(store.dir, 'seeds.json');
+  let offered;
+  try {
+    offered = new Set(JSON.parse(await fs.readFile(metaFile, 'utf8')).offered || []);
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    const fresh = (await store.list('workflows', { limit: 1 })).length === 0;
+    offered = new Set(fresh ? [] : LEGACY_SEED_IDS);
+  }
+  const added = [];
+  for (const wf of seeds) {
+    if (offered.has(wf.id)) continue;
+    if (!(await store.read('workflows', wf.id))) { await store.write('workflows', wf.id, wf); added.push(wf.id); }
+    offered.add(wf.id);
+  }
+  const tmp = `${metaFile}.${process.pid}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify({ offered: [...offered] }, null, 2));
+  await fs.rename(tmp, metaFile);
+  return added;
+}

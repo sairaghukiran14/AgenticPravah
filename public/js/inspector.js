@@ -5,6 +5,10 @@ import * as api from './api.js';
 import { parse, evaluate, CONDITION_FUNCTIONS } from '/shared/expr.js';
 import { buildScope, nodeSlugs } from '/shared/scope.js';
 
+// Number inputs report text while typing; keep the stored value a whole number in the range the
+// server's shape check (shared/schema.js) accepts, so autosave never stores an invalid workflow.
+const clampInt = (v, lo, hi, fallback) => { const n = Math.floor(Number(v)); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback; };
+
 const { state } = S;
 
 // ------------------------------------------------------------ form primitives
@@ -122,7 +126,9 @@ function toolsSection(node) {
             } }),
             h('span', { class: 'tool-name mono' }, t.source ? t.source.tool : t.name),
             h('span', { class: `risk r-${t.risk}` }, t.risk)),
-          g ? h('label', { class: 'approve', title: 'Pause the run and ask a human before every call' },
+          g && t.requireApproval ? h('label', { class: 'approve', title: 'Its MCP server is set to "approval": "always" in mcp.json: every call waits for a human.' },
+            h('input', { type: 'checkbox', checked: true, disabled: true }), icon('lock', 12), 'always')
+          : g ? h('label', { class: 'approve', title: 'Pause the run and ask a human before every call' },
             h('input', { type: 'checkbox', checked: !!g.approval, onChange: (e) => S.updateNode(node.id, () => { g.approval = e.target.checked; }, `tools:${node.id}`) }),
             icon('lock', 12), 'ask') : null,
           h('div', { class: 'tool-desc' }, clip(t.description.replace(/ \[MCP server "[^"]+"\]$/, ''), 110)));
@@ -140,7 +146,7 @@ function toolsSection(node) {
       hasMemWrite ? field('Memory keys it may write', input(cfg.permissions.memoryWrite, (v) => S.updateNode(node.id, (n) => { n.config.permissions.memoryWrite = v; }, `perm:${node.id}`), { placeholder: '* or draft' }), 'Glob patterns. Empty = none.') : null,
       cfg.tools.some((t) => ['read_file', 'write_file', 'list_files'].includes(t.name))
         ? h('div', { class: 'note' }, icon('shield', 13), `File tools are sandboxed to ${state.meta.workspace}`) : null,
-      field('Max tool calls per run', h('input', { type: 'number', min: 0, max: 50, value: cfg.permissions.maxToolCalls ?? 6, onInput: (e) => S.updateNode(node.id, (n) => { n.config.permissions.maxToolCalls = Number(e.target.value); }, `perm:${node.id}`) })),
+      field('Max tool calls per run', h('input', { type: 'number', min: 0, max: 50, value: cfg.permissions.maxToolCalls ?? 6, onInput: (e) => S.updateNode(node.id, (n) => { n.config.permissions.maxToolCalls = clampInt(e.target.value, 0, 50, 0); }, `perm:${node.id}`) })),
     );
   };
   render();
@@ -170,8 +176,8 @@ function agentEditor(node) {
     section('Model', 'sparkle', [
       ...modelField(node),
       h('div', { class: 'row2' },
-        field('Temperature', h('input', { type: 'number', min: 0, max: 1, step: 0.1, value: cfg.temperature ?? '', placeholder: 'default', onInput: (e) => S.updateNode(node.id, (n) => { n.config.temperature = e.target.value === '' ? null : Number(e.target.value); }, `temp:${node.id}`) })),
-        field('Max tokens', h('input', { type: 'number', min: 16, max: 64000, value: cfg.maxTokens ?? 2048, onInput: (e) => S.updateNode(node.id, (n) => { n.config.maxTokens = Number(e.target.value); }, `max:${node.id}`) }))),
+        field('Temperature', h('input', { type: 'number', min: 0, max: 1, step: 0.1, value: cfg.temperature ?? '', placeholder: 'default', onInput: (e) => S.updateNode(node.id, (n) => { n.config.temperature = e.target.value === '' ? null : Math.min(1, Math.max(0, Number(e.target.value) || 0)); }, `temp:${node.id}`) })),
+        field('Max tokens', h('input', { type: 'number', min: 16, max: 64000, value: cfg.maxTokens ?? 2048, onInput: (e) => S.updateNode(node.id, (n) => { n.config.maxTokens = clampInt(e.target.value, 1, 128000, 2048); }, `max:${node.id}`) }))),
     ]),
     section('Instructions', 'doc', [
       field('System prompt (role)', textarea(cfg.systemPrompt, (v) => S.updateNode(node.id, (n) => { n.config.systemPrompt = v; }, `sys:${node.id}`), 5, { placeholder: 'You are a …' })),
@@ -301,8 +307,8 @@ function workflowEditor() {
     section('Validation', 'check', [issues]),
     section('Execution', 'settings', [
       field('When a node fails', select(wf.settings?.onError || 'stop', [['stop', 'Stop the whole run'], ['continue', 'Skip its branch, keep going']], (v) => S.updateWorkflow((w) => { w.settings.onError = v; }, 'onerr'))),
-      field('Max parallel nodes', h('input', { type: 'number', min: 1, max: 16, value: wf.settings?.maxParallel ?? 4, onInput: (e) => S.updateWorkflow((w) => { w.settings.maxParallel = Number(e.target.value) || 1; }, 'par') })),
-      field('Token budget per run', h('input', { type: 'number', min: 0, step: 1000, placeholder: 'No limit', value: wf.settings?.maxRunTokens || '', onInput: (e) => S.updateWorkflow((w) => { w.settings.maxRunTokens = Math.max(0, Number(e.target.value) || 0); }, 'budget') }),
+      field('Max parallel nodes', h('input', { type: 'number', min: 1, max: 16, value: wf.settings?.maxParallel ?? 4, onInput: (e) => S.updateWorkflow((w) => { w.settings.maxParallel = clampInt(e.target.value, 1, 64, 1); }, 'par') })),
+      field('Token budget per run', h('input', { type: 'number', min: 0, step: 1000, placeholder: 'No limit', value: wf.settings?.maxRunTokens || '', onInput: (e) => S.updateWorkflow((w) => { w.settings.maxRunTokens = clampInt(e.target.value, 0, Number.MAX_SAFE_INTEGER, 0); }, 'budget') }),
         'Input + output tokens across every model call. When it is used up the run stops and is marked failed.'),
       field('When an answer is cut off', select(wf.settings?.onTruncation || 'warn', [['warn', 'Keep the partial answer, warn'], ['fail', 'Fail the node']], (v) => S.updateWorkflow((w) => { w.settings.onTruncation = v; }, 'trunc')),
         'Happens when a model reaches the agent’s “Max tokens”. A cut-off tool call is never executed.'),
@@ -336,7 +342,8 @@ function mcpSection() {
   };
   const rows = m.servers.map((s) => h('div', { class: `mcp-row s-${s.status}` },
     h('div', { class: 'mcp-top' }, h('span', { class: `dot mcp-${s.status}` }), h('b', null, s.name),
-      h('span', { class: 'hint' }, s.status === 'ready' ? `${s.toolCount} tool${s.toolCount === 1 ? '' : 's'}` : s.status)),
+      h('span', { class: 'hint' }, s.status === 'ready' ? `${s.toolCount} tool${s.toolCount === 1 ? '' : 's'}` : s.status),
+      s.approval === 'always' ? h('span', { class: 'risk r-write', title: '"approval": "always" in mcp.json — every call asks a human' }, 'always ask') : null),
     h('div', { class: 'mcp-target mono', title: s.target }, s.transport === 'http' ? `HTTP · ${s.target}` : clip(s.target, 60)),
     s.error ? h('div', { class: 'mcp-err' }, s.error) : null));
   return section('MCP servers', 'tool', [

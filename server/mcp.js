@@ -46,7 +46,12 @@ export async function loadMcpConfig(file) {
     if (!NAME_RE.test(name)) { errors.push(`Server name "${name}" must be 1-32 letters, digits, _ or -`); continue; }
     if (!c || typeof c !== 'object') { errors.push(`Server "${name}" needs a config object`); continue; }
     if (c.disabled) continue;
-    const common = { name, timeoutMs: Number(c.timeoutMs) || DEFAULT_CALL_MS };
+    if (c.approval !== undefined && c.approval !== 'always' && c.approval !== 'default') {
+      errors.push(`Server "${name}": "approval" must be "always" or "default"`); continue;
+    }
+    // approval "always": every call to every tool of this server waits for a human, whatever the
+    // workflow says (the workflow JSON can't switch it off; only this file can).
+    const common = { name, timeoutMs: Number(c.timeoutMs) || DEFAULT_CALL_MS, approval: c.approval === 'always' ? 'always' : 'default' };
     if (c.url) {
       let url;
       try { url = new URL(expand(c.url)); } catch { errors.push(`Server "${name}": invalid url`); continue; }
@@ -275,7 +280,7 @@ export class McpClient {
 
   describe() {
     return {
-      name: this.name, transport: this.cfg.transport, status: this.status, error: this.error,
+      name: this.name, transport: this.cfg.transport, status: this.status, error: this.error, approval: this.cfg.approval || 'default',
       target: this.cfg.transport === 'http' ? new URL(this.cfg.url).origin : [this.cfg.command, ...this.cfg.args].join(' '),
       server: this.serverInfo ? `${this.serverInfo.name || ''} ${this.serverInfo.version || ''}`.trim() : null,
       toolCount: this.tools.length, stderr: this.stderr.trim().split('\n').slice(-3).join('\n') || null,
@@ -346,9 +351,11 @@ export class McpManager {
         const name = mcpToolName(client.name, t.name, taken);
         taken.add(name);
         const ann = t.annotations || {};
+        const always = client.cfg?.approval === 'always';
         this.registry.set(name, {
           name,
-          risk: ann.readOnlyHint ? 'read' : 'write',
+          risk: ann.readOnlyHint && !always ? 'read' : 'write',
+          ...(always ? { requireApproval: true } : {}),
           source: { type: 'mcp', server: client.name, tool: t.name, destructive: ann.destructiveHint !== false && !ann.readOnlyHint, openWorld: ann.openWorldHint !== false },
           description: `${t.title || t.annotations?.title ? `${t.title || t.annotations.title}: ` : ''}${t.description || '(no description)'} [MCP server "${client.name}"]`,
           input_schema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },

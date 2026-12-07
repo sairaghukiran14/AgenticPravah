@@ -6,6 +6,7 @@
     },
     "filesystem-example": {
       "disabled": true,
+      "approval": "always",
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"]
     },
