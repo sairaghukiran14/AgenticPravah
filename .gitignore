@@ -4,3 +4,4 @@ workspace/
 .DS_Store
 .claude/settings.local.json
 *.tmp
+mcp.json

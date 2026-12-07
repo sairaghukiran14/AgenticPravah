@@ -11,6 +11,7 @@ import { listModels, providerStatus, modelAvailable } from './providers.js';
 import { SEED_WORKFLOWS } from './seeds.js';
 import { Memory } from './memory.js';
 import { RunLog, recoverInterruptedRuns } from './runlog.js';
+import { McpManager } from './mcp.js';
 import { validateWorkflow, emptyWorkflow } from '../shared/graph.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -23,6 +24,9 @@ const MAX_LIVE_RUNS = Math.max(1, Number(process.env.PRAVAH_MAX_RUNS) || 4);
 
 const store = new Store(DATA);
 const tools = createTools({ workspaceDir: WORKSPACE });
+// MCP servers come only from this file (never from workflow JSON). Their tools join `tools`.
+const MCP_CONFIG = path.resolve(process.env.PRAVAH_MCP_CONFIG || path.join(ROOT, 'mcp.json'));
+const mcp = new McpManager({ registry: tools, configFile: MCP_CONFIG });
 const runs = new Map(); // id -> Run (live + recent)
 
 const MIME = {
@@ -123,7 +127,12 @@ route('GET', '/api/meta', async () => ({
   providers: providerStatus(),
   tools: describeTools(tools),
   workspace: WORKSPACE,
+  mcp: mcp.status(),
 }));
+
+route('GET', '/api/mcp', async () => mcp.status());
+// Re-read mcp.json and reconnect every server (e.g. after editing the file).
+route('POST', '/api/mcp/reload', async () => mcp.start({ waitMs: 8000 }));
 
 route('GET', '/api/workflows', async () => {
   const all = await store.list('workflows');
@@ -157,7 +166,7 @@ route('DELETE', '/api/workflows/:id', async ({ params }) => {
   return { ok: true };
 });
 
-route('POST', '/api/validate', async ({ body }) => validateWorkflow(normalizeWorkflow(body), { modelAvailable }));
+route('POST', '/api/validate', async ({ body }) => validateWorkflow(normalizeWorkflow(body), { modelAvailable, toolAvailable: (n) => tools.has(n) }));
 
 route('GET', '/api/workflows/:id/memory', async ({ params }) => (await store.read('memory', params.id)) || {});
 route('DELETE', '/api/workflows/:id/memory', async ({ params }) => { await store.remove('memory', params.id); return { ok: true }; });
@@ -273,6 +282,10 @@ async function main() {
   await fs.mkdir(WORKSPACE, { recursive: true });
   const recovered = await recoverInterruptedRuns(store);
   if (recovered.length) console.log(`Recovered ${recovered.length} interrupted run(s) from the write-ahead log`);
+  const ms = await mcp.start();
+  for (const e of ms.errors) console.log(`  MCP config: ${e}`);
+  for (const s of ms.servers) console.log(`  MCP ${s.name.padEnd(12)}:  ${s.status}${s.status === 'ready' ? ` (${s.toolCount} tools)` : s.error ? ` — ${s.error}` : ''}`);
+  for (const sig of ['SIGINT', 'SIGTERM']) process.once(sig, () => { mcp.closeAll(); process.exit(0); });
   if ((await store.list('workflows', { limit: 1 })).length === 0) {
     for (const wf of SEED_WORKFLOWS) await store.write('workflows', wf.id, wf);
     console.log(`Seeded ${SEED_WORKFLOWS.length} example workflows`);

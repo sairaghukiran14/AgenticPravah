@@ -21,8 +21,19 @@ export const state = {
 // ---- validation
 export function revalidate() {
   const models = new Map((state.meta?.models || []).map((m) => [m.id, m.available]));
-  state.validation = validateWorkflow(state.wf, { modelAvailable: (id) => (models.has(id) ? models.get(id) : undefined) });
+  const toolNames = new Set((state.meta?.tools || []).map((t) => t.name));
+  state.validation = validateWorkflow(state.wf, {
+    modelAvailable: (id) => (models.has(id) ? models.get(id) : undefined),
+    toolAvailable: state.meta ? (n) => toolNames.has(n) : undefined,
+  });
   emit('validation');
+}
+
+/** Re-read server metadata (models, tools incl. MCP, MCP server status). */
+export async function refreshMeta() {
+  state.meta = await api.meta();
+  if (state.wf) revalidate();
+  emit('meta');
 }
 
 // ---- undo / redo (snapshots of the workflow JSON, coalesced by key)

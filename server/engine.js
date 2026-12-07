@@ -438,6 +438,13 @@ export class Run {
 
     // ---- granted tools
     const grants = (cfg.tools || []).filter((g) => this.tools.has(g.name));
+    for (const g of cfg.tools || []) {
+      if (this.tools.has(g.name)) continue;
+      // e.g. an MCP server that is down or no longer offers the tool: say so instead of silently dropping it
+      const reason = g.name.startsWith('mcp__') ? 'its MCP server is not connected or no longer offers it' : 'no such tool';
+      this.emit('tool.unavailable', node.id, { tool: g.name, reason });
+      this.warn(node, 'tool-unavailable', `Granted tool "${g.name}" is not available (${reason}); the agent ran without it.`);
+    }
     const toolDefs = grants.map((g) => this.tools.get(g.name));
     const maxCalls = Math.max(0, Number(perms.maxToolCalls ?? DEFAULT_MAX_TOOL_CALLS));
     const messages = [{ role: 'user', content: [{ type: 'text', text: userText }] }];

@@ -6,7 +6,7 @@ Zero dependencies — Node ≥ 20 and a browser.
 
 ```bash
 npm start            # http://127.0.0.1:4710
-npm test             # engine, loops, expression language, tools, provider and server tests
+npm test             # engine, loops, MCP, tools, provider, server and docs tests (also run in CI)
 ```
 
 To use real Claude models, start the server with a key (it never reaches the browser):
@@ -26,6 +26,7 @@ Without a key everything still runs on the built-in **Simulator** model, so you 
 | Drag-and-drop agent nodes, connect ports, pan / zoom, undo / redo, autosave | Canvas + palette |
 | Assign a different model per agent (`claude-fable-5-2`, `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`, Simulator, or any `claude-*` id) | Inspector → Model |
 | Grant tools, require **human approval** per tool, restrict hosts / memory keys, cap tool calls | Inspector → Tools & permissions |
+| Use tools from any **MCP server** (stdio or HTTP) with the same grants and approvals | `mcp.json` + Workflow → MCP servers |
 | Conditional execution: **expression** branches or a **model yes/no gate**; untaken branches are skipped | Condition / Model gate nodes |
 | **Loops**: send a Condition's port back to an earlier node, with an iteration cap | Drag from a condition port to an upstream node |
 | Shared memory between agents: inject keys into context, save output to a key, `memory_get` / `memory_set` tools, seed values, optionally **persist across runs** | Inspector → Shared memory, Memory tab |
@@ -81,6 +82,26 @@ This is a local developer tool that can run tools on your machine.
 - The API key is read from the server environment only.
 - Anyone who can reach the port can run workflows — don't expose it to a network.
 
+## MCP tools
+
+Agents can use tools from any [MCP](https://modelcontextprotocol.io) server. List servers in `mcp.json` (git-ignored; start from `mcp.example.json`):
+
+```json
+{
+  "mcpServers": {
+    "demo":   { "command": "node", "args": ["examples/mcp/demo-server.mjs"] },
+    "github": { "url": "https://api.githubcopilot.com/mcp/", "headers": { "Authorization": "Bearer ${GITHUB_TOKEN}" } }
+  }
+}
+```
+
+Then **Workflow → MCP servers → Reload**. Each server's tools appear in the agent inspector as `mcp__<server>__<tool>` and are granted per agent like built-in tools: same approvals, budgets, trace and result clipping. Tools the server does not mark read-only start as **ask**.
+
+- Servers are defined **only** in that file, never in a workflow, so importing a workflow cannot start programs.
+- stdio servers get a minimal environment; pass what they need under `env` (`${VAR}` reads from Pravah's environment).
+- Supported: tools over stdio and Streamable HTTP. Not yet: resources, prompts, sampling, OAuth sign-in.
+- `examples/mcp/demo-server.mjs` is a ~100-line MCP server with no dependencies you can copy.
+
 ## Reliability and cost guards
 
 - **Crash-safe traces** — every event of a live run is appended to `data/runs/<id>.events.ndjson`. If the server dies mid-run, the next start lists that run as **Interrupted** with its trace up to the crash. Interrupted runs are never resumed automatically (that could repeat tool calls); re-run them yourself.
@@ -93,5 +114,4 @@ This is a local developer tool that can run tools on your machine.
 
 - Loops only go through a Condition's loop edge (one loop edge per port); arbitrary cycles are not supported.
 - The Anthropic provider is covered by tests against a local fake of the Messages API, but has **not** been exercised against the live API in this repo.
-- Tools are a fixed built-in set; MCP / custom HTTP tools would slot into `server/tools.js`.
 - One user, no auth, JSON-file storage. The token budget counts tokens, not money.

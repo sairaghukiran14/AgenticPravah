@@ -217,5 +217,5 @@ export function createTools({ workspaceDir }) {
 
 /** Public description of tools for the UI / model. */
 export function describeTools(tools) {
-  return [...tools.values()].map(({ name, description, risk, input_schema }) => ({ name, description, risk, input_schema }));
+  return [...tools.values()].map(({ name, description, risk, input_schema, source }) => ({ name, description, risk, input_schema, ...(source ? { source: { type: source.type, server: source.server, tool: source.tool } } : {}) }));
 }

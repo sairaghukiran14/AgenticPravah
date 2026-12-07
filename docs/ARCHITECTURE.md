@@ -64,11 +64,13 @@ flowchart LR
   end
   claude["Anthropic Messages API"]
   web["Allow-listed web hosts<br/>via the http_fetch tool"]
+  mcpx["MCP servers<br/>local processes or HTTP endpoints<br/>listed in mcp.json"]
   user --> ui
   ui <-->|"REST + Server-Sent Events"| srv
   srv <-->|"read / write"| fs
   srv -->|"HTTPS, API key from server env"| claude
   srv -->|"HTTP GET, only allowed hosts"| web
+  srv <-->|"JSON-RPC over stdio or HTTP"| mcpx
 ```
 
 | External party | What crosses the boundary | Trust |
@@ -77,6 +79,7 @@ flowchart LR
 | Anthropic API | Prompts, tool definitions → text/tool calls, token usage | Model output is **untrusted input** to the tool layer |
 | Web hosts | GET requests from `http_fetch` | Content is **untrusted data** that may reach the model |
 | File system | `data/` (app state), `workspace/` (agent sandbox) | Agents can only touch `workspace/` |
+| MCP servers | Tool lists and tool calls (arguments → results) | Configured by **you** in `mcp.json`; their tool descriptions, annotations and results are **untrusted data** |
 
 ---
 
@@ -106,6 +109,7 @@ flowchart TB
     mem["memory.js<br/>shared blackboard"]
     sstore["store.js<br/>atomic JSON persistence"]
     rlog["runlog.js<br/>write-ahead log, crash recovery"]
+    mcpc["mcp.js<br/>MCP client: stdio + HTTP"]
   end
   disk[("data/workflows<br/>data/runs<br/>data/memory")]
   ws[("workspace/")]
@@ -129,6 +133,9 @@ flowchart TB
   engine --> mem
   tools --> mem
   tools --> ws
+  http --> mcpc
+  mcpc -->|"registers mcp__server__tool"| tools
+  mcpc --> mcpsrv["MCP servers"]
   sstore --> disk
   http --> rlog
   rlog --> disk
@@ -145,6 +152,7 @@ flowchart TB
 | `server/engine.js` | Run lifecycle, scheduling, agent tool loop, approvals, loops, events | Persist or serve HTTP |
 | `server/providers.js` | Turn one request into one model response (Anthropic or Simulator) | Know about workflows |
 | `server/tools.js` | Implement tools and enforce each tool's own checks | Decide *which* agent may use it (the engine does) |
+| `server/mcp.js` | Read `mcp.json`, connect to MCP servers, keep their tools in the same registry as the built-ins | Decide permissions (the engine applies the same grants, approvals and budgets) |
 | `server/memory.js` | Hold key/value entries with version and author | Enforce who may read (the tools/engine do) |
 | `server/store.js` | Read/write JSON files atomically, validate ids | Business logic |
 | `server/runlog.js` | Append each event of a live run to disk; turn leftover logs into `interrupted` runs at startup | Decide run outcomes |
@@ -734,6 +742,44 @@ flowchart LR
 | Runaway cost or loops | `maxToolCalls`, tool-loop guard, loop limits, `maxNodeRuns`, per-run **token budget** (`maxRunTokens`), at most `PRAVAH_MAX_RUNS` concurrent runs, tool results clipped to 16 000 chars, Stop button | The budget counts tokens, not money; it is off unless you set it |
 | Path/ID injection in the store | IDs must match `^[A-Za-z0-9_-]{1,80}$`; static files confined to `public/`, `shared/`, `docs/` | — |
 | Oversized requests | 2 MB body cap, workflow size caps | — |
+| An imported workflow starts programs via MCP | MCP servers exist **only** in `mcp.json` on the server; workflow JSON can only *reference* tools by name, and even those must be granted per node | Whoever can edit `mcp.json` can run commands (that is you) |
+| An MCP server reads Pravah's secrets | stdio servers get a minimal environment (`PATH`, `HOME`, locale, temp dirs) plus only the variables you list under `env` | An HTTP server sees whatever headers you configure |
+| An MCP server lies about a tool being read-only | — | **Residual:** `readOnlyHint` comes from the server. A read-only tool starts *without* approval; tick *ask* if you do not trust the server |
+| Prompt injection through MCP tool output | Results are clipped; tools are opt-in per agent; write tools default to *ask* | **Not eliminated**, same as fetched content |
+
+### 9.4 MCP tools
+
+MCP (Model Context Protocol) lets agents use tools from external servers (GitHub, databases, Slack, your own scripts) without new code in Pravah.
+
+```mermaid
+sequenceDiagram
+  participant F as mcp.json
+  participant M as McpManager
+  participant S as MCP server
+  participant R as Tool registry
+  participant E as Engine (agent)
+  F->>M: server start or Reload: read config
+  M->>S: initialize, then notifications/initialized
+  M->>S: tools/list (all pages)
+  S-->>M: tools with input schemas and annotations
+  M->>R: register mcp__server__tool, risk read or write
+  Note over R,E: From here an MCP tool is just a tool: grant, approval, budget, trace, clipping
+  E->>R: run(input) for a granted tool
+  R->>S: tools/call name + arguments, with timeout and cancel
+  S-->>R: content blocks, isError
+  R-->>E: text, or an error tool_result
+```
+
+| Aspect | Behaviour |
+|---|---|
+| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. See `mcp.example.json`. |
+| **Transports** | stdio (child process, newline-delimited JSON-RPC) and Streamable HTTP (POST, JSON or SSE replies, `Mcp-Session-Id`). Protocol version `2025-06-18`. |
+| **Naming** | `mcp__<server>__<tool>`, sanitised to `[A-Za-z0-9_-]`, at most 64 characters, made unique. |
+| **Risk** | `annotations.readOnlyHint: true` → `read`; anything else → `write`, which makes the inspector default it to **ask** when you grant it. |
+| **Results** | Text blocks are joined; images and audio are replaced by a short placeholder; `isError: true` becomes a tool error the model can react to. The 16 000-char clipping applies. |
+| **Failures** | A server that will not start or crashes shows its error (and last stderr lines) in *Workflow → MCP servers*; the next call reconnects once. A granted tool that is missing at run time emits `tool.unavailable` and a run warning, and the editor warns before you run. |
+| **Timeouts and cancel** | 30 s for protocol requests, 60 s per tool call (`timeoutMs` per server). Stop, the token budget or a node failure sends `notifications/cancelled` to the server. |
+| **Not supported (yet)** | MCP resources, prompts, sampling, elicitation and roots; OAuth sign-in for remote servers (use a header token instead). Server→client requests other than `ping` are answered "method not found". |
 
 ---
 
@@ -749,6 +795,7 @@ All behaviour is observable through one append-only list of events per run (`run
 | `node.end` | A node finishes | output (≤ 20 000 chars in the event), duration, usage, `branch`, `truncated` |
 | `llm.truncated` | A model reply hit the agent's Max tokens | maxTokens, droppedToolCalls, policy (`warn`/`fail`) |
 | `budget.exceeded` | A model call pushed the run past `maxRunTokens` | used, budget |
+| `tool.unavailable` | A granted tool is not in the registry at run time (e.g. MCP server down) | tool, reason |
 | `node.skip` | No active input / run stopped | reason |
 | `node.error` | A node throws | error |
 | `condition.eval` | A condition decides | expression or question, result |
@@ -769,7 +816,7 @@ All behaviour is observable through one append-only list of events per run (`run
 
 ## 11. Architectural decision log
 
-Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js` and `test/server.test.js`.
+Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js` and `test/server.test.js`.
 
 ### Platform and structure
 
@@ -883,6 +930,32 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 - *Cost:* DNS-rebinding window (see §12.6).
 - *Verify:* test `tools: http_fetch enforces host allow-list and blocks private addresses`.
 
+**AD-35 — MCP servers are configured only in a server-side file, never in workflow JSON**
+- *Why:* starting an MCP server means running a program (stdio) or trusting an endpoint (HTTP). Workflows are shareable data; if they could declare servers, importing one would be remote code execution. Workflows only *reference* MCP tools by name, and those still need a grant.
+- *Rejected:* servers in the workflow (RCE); adding servers from the browser UI (any page that got past the Origin check, or any local process, could then launch programs).
+- *Cost:* adding a server means editing a file and pressing *Reload* — deliberate friction.
+- *Verify:* test `server: MCP servers come from the config file only…` (a workflow with `mcpServers` does not start anything).
+
+**AD-36 — MCP tools join the existing tool registry, so every existing control applies unchanged**
+- *Why:* grants, approvals, budgets, tracing, truncation and result clipping are enforced in one place (the engine). An MCP tool is just another entry with `source: {type: "mcp"}`; there is no second permission system to get wrong.
+- *Rejected:* a separate MCP node type or a separate execution path.
+- *Verify:* tests `mcp + engine: …` (three).
+
+**AD-37 — Risk comes from the server's `readOnlyHint`; everything not read-only defaults to human approval**
+- *Why:* the MCP spec says tools are assumed to have side effects unless they say otherwise; mapping "not read-only" to *ask* is the safe default.
+- *Cost:* the hint is self-reported by the server (see §9.3). Untrusted servers deserve *ask* on every tool.
+- *Verify:* test `mcp manager: tools join the registry with risk from annotations…`.
+
+**AD-38 — stdio MCP servers get a minimal environment**
+- *Why:* MCP servers are often third-party packages; they should not inherit `ANTHROPIC_API_KEY` or anything else in Pravah's environment. Variables they need are listed explicitly under `env` (with `${VAR}` expansion).
+- *Verify:* test `mcp stdio: child gets a minimal environment…`.
+
+**AD-39 — A zero-dependency MCP client implementing only what tool use needs**
+- *Why:* keeps AD-01 (no dependencies). Tools are the part of MCP agents need; JSON-RPC over stdio and Streamable HTTP is small.
+- *Rejected:* the official SDK (a dependency tree); implementing resources, prompts and sampling now (no UI for them yet).
+- *Cost:* no OAuth flow for remote servers; protocol changes must be followed by hand.
+- *Verify:* tests `mcp stdio: …` and `mcp http: JSON and SSE replies, session id, auth header`.
+
 ### Memory
 
 **AD-21 — Shared memory is a blackboard with glob-based read/write permissions, versioned, last-write-wins**
@@ -977,7 +1050,7 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 | Safety | Agents can't exceed their grants | Layered deny-by-default checks (§9) |
 | Debuggability | Every decision visible | Event-sourced trace (§10) |
 | Portability | Run anywhere Node ≥ 20 runs | Zero dependencies, JSON files |
-| Testability | Engine testable without a model | Provider injection + Simulator; 45 tests |
+| Testability | Engine testable without a model | Provider injection + Simulator; 60 tests, run in CI on Node 20 and 22 |
 | Durability | Nothing a run did is lost on a crash | Atomic JSON writes for records; an append-only write-ahead log per in-flight run, recovered as `interrupted` on restart |
 | Cost control | A run cannot spend without limit | Per-run token budget, concurrent-run cap, tool-result clipping, truncation warnings |
 
@@ -1004,6 +1077,7 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | Shared memory value / key | 200 000 chars / 120 chars | `memory.js` |
 | Memory injected into context | 6000 chars per key | engine |
 | `http_fetch` | 100 KB body, 10 s timeout, ≤ 3 redirects | `tools.js` |
+| MCP | 30 s per protocol request, 60 s per tool call (`timeoutMs`), 3 s wait for servers at startup (they keep connecting after), 20 pages of `tools/list` | `mcp.js` |
 | File read / write | 200 KB | `tools.js` |
 | Expression / regex length | 2000 / 200 chars | `expr.js` |
 | Provider retries | 3, waits 0.8 s, 1.6 s, 3.2 s, on 429/529/5xx | `providers.js` |
@@ -1021,6 +1095,8 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | Model API 429/5xx | Retried 3× with backoff, then `node.error` | Re-run; fix key/limits |
 | Missing API key | Node fails immediately with a clear message; the editor warns before you run | Set `ANTHROPIC_API_KEY` or use the Simulator |
 | Tool throws | Error `tool_result` to the model; traced | Agent may retry or answer without it |
+| MCP server won't start / crashes | Status *error* with the reason and last stderr lines in *Workflow → MCP servers*; its tools disappear from the registry until reconnect; a call reconnects once | Fix the command or config, press *Reload* |
+| Granted MCP tool missing at run time | `tool.unavailable` + run warning; the agent runs without it; the editor warns beforehand | Reconnect the server or remove the grant |
 | Tool denied / over budget | Error `tool_result`; `permission.denied` | Adjust grants |
 | Browser tab closed mid-run | Run keeps going on the server; reopen and pick it in **Runs** (live runs are listed) | — |
 | Browser SSE drops | `EventSource` reconnects; server replays; `seq` de-dupes | Automatic |
@@ -1047,6 +1123,7 @@ A **single Node process** serving static files, REST and SSE on `127.0.0.1:4710`
 | G9 | Live Anthropic API not exercised in this repo | Wire format is tested against a fake only | Run one real workflow with a key before relying on it |
 | G10 | Parallel writers to one memory key race | Non-deterministic final value | Use `append` or separate keys; or add compare-and-set |
 | G11 | Seeds are only created when `data/workflows` is empty | New example workflows never reach existing installs | Versioned seeding |
+| G12 | MCP: only tools are supported; no OAuth for remote servers; `readOnlyHint` is trusted for the approval default | Some servers' features are unusable; a dishonest server could skip the default approval | Add resources/prompts when there is UI for them; OAuth; per-server "always ask" option |
 
 ### 12.7 Scale-out path (not built; for planning)
 
@@ -1075,7 +1152,8 @@ What would change: file store → database; in-memory `Run` + SSE → worker + e
 | To add… | Touch | Notes |
 |---|---|---|
 | A **model provider** | `providers.js`: implement `complete()`, register in `providerFor` and `MODELS` | Keep the Anthropic content-block shape |
-| A **tool** | `tools.js`: `add({ name, risk, description, input_schema, run })` | Enforce your own checks and throw `PermissionError` for denials; it then appears in the inspector automatically |
+| A **tool** (preferred) | Write or install an **MCP server** and list it in `mcp.json` | No Pravah code changes; see `examples/mcp/demo-server.mjs` for a 100-line one |
+| A **built-in tool** | `tools.js`: `add({ name, risk, description, input_schema, run })` | Enforce your own checks and throw `PermissionError` for denials; it then appears in the inspector automatically |
 | A **node type** | `graph.js` (`NODE_TYPES`, validation), `engine.executeNode`, `canvas.js`, `inspector.js`, `palette.js` | Decide how it resolves outgoing edges |
 | An **expression function** | `expr.js` `CONDITION_FUNCTIONS` | Pure functions only |
 | A **trace event** | Emit via `run.emit`; add a case in `run.js` `reduce` if it affects state, and in `panels.js` `summarize` | |
@@ -1110,6 +1188,9 @@ Tick these off to be confident the architecture holds. "Auto" items are covered 
 
 ### Safety and security
 - [ ] **Auto** — Ungranted tools, budgets, approvals, sandbox escapes and SSRF targets are all rejected (see AD-15…AD-20).
+- [ ] **Auto** — MCP tools obey the same grants, approvals and clipping; a workflow cannot start MCP servers; MCP child processes do not see Pravah's secrets (AD-35…AD-38).
+- [ ] **Manual** — Copy `mcp.example.json` to `mcp.json`, press *Reload* in *Workflow → MCP servers*: `demo` is green with 3 tools. Grant `notes_add` to an agent and confirm it starts as *ask*.
+- [ ] **Manual** — Decide whether you trust each MCP server's read-only claims, or tick *ask* on all its tools (G12).
 - [ ] **Auto** — Cross-origin POSTs get 403 and static files cannot escape their folders (`server: …`).
 - [ ] **Manual** — Confirm the server is bound to `127.0.0.1` (startup banner) and you are not port-forwarding it.
 - [ ] **Manual** — Accept or fix G3 (DNS rebinding), G4 (no auth) and G8 (prompt injection) for your threat model.
@@ -1150,10 +1231,13 @@ npm test      # engine, loops, tools, memory, provider wire format, server secur
 
 ```text
 shared/   expr.js  graph.js  scope.js          used by server and browser
-server/   server.js  engine.js  providers.js  tools.js  memory.js  store.js  runlog.js  seeds.js
+server/   server.js  engine.js  providers.js  tools.js  memory.js  store.js  runlog.js  mcp.js  seeds.js
 public/   index.html  how-it-works.html  css/  js/ (main store canvas inspector panels run topbar palette util api)
 docs/     ARCHITECTURE.md                      this document (also rendered at /how-it-works.html)
-test/     engine.test.js  hardening.test.js  server.test.js  docs.test.js
+test/     engine.test.js  hardening.test.js  mcp.test.js  server.test.js  docs.test.js
+examples/ mcp/demo-server.mjs                  a zero-dependency MCP server to try MCP offline
+mcp.example.json                               template for mcp.json (your MCP servers; git-ignored)
+.github/  workflows/ci.yml                     npm test on Node 20 and 22
 data/     workflows/  runs/  memory/           created at runtime (runs/ also holds *.events.ndjson while a run is live)
 workspace/                                     the only place agent file tools can touch
 ```

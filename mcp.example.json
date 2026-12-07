@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "demo": {
+      "command": "node",
+      "args": ["examples/mcp/demo-server.mjs"]
+    },
+    "filesystem-example": {
+      "disabled": true,
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "./workspace"]
+    },
+    "remote-example": {
+      "disabled": true,
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${EXAMPLE_MCP_TOKEN}" }
+    }
+  }
+}

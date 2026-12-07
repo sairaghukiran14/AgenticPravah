@@ -8,7 +8,7 @@ const { state } = S;
 
 // ------------------------------------------------------------ trace helpers
 const CATEGORY = {
-  'run.start': 'flow', 'run.end': 'flow', 'node.start': 'flow', 'node.end': 'flow', 'node.skip': 'flow', 'condition.eval': 'flow', 'loop.iteration': 'flow', 'loop.exhausted': 'issue', 'llm.truncated': 'issue', 'budget.exceeded': 'issue',
+  'run.start': 'flow', 'run.end': 'flow', 'node.start': 'flow', 'node.end': 'flow', 'node.skip': 'flow', 'condition.eval': 'flow', 'loop.iteration': 'flow', 'loop.exhausted': 'issue', 'llm.truncated': 'issue', 'tool.unavailable': 'issue', 'budget.exceeded': 'issue',
   'llm.request': 'llm', 'llm.response': 'llm',
   'tool.call': 'tool', 'tool.result': 'tool',
   'memory.read': 'memory', 'memory.write': 'memory', 'memory.init': 'memory',
@@ -22,6 +22,7 @@ function summarize(ev) {
     case 'run.start': return `Run started — input: ${clip(d.input, 70)}`;
     case 'run.end': return `Run ${d.status}${d.error ? `: ${clip(d.error, 80)}` : ''} · ${fmtMs(d.durationMs)} · ${fmtTok(d.usage)}${d.warnings?.length ? ` · ⚠ ${d.warnings.length} warning${d.warnings.length > 1 ? 's' : ''}` : ''}`;
     case 'llm.truncated': return `⚠ cut off at the ${d.maxTokens}-token limit${d.droppedToolCalls?.length ? ` — tool call ${d.droppedToolCalls.join(', ')} not executed` : ''}${d.policy === 'fail' ? ' → node fails' : ' → partial answer kept'}`;
+    case 'tool.unavailable': return `⚠ granted tool ${d.tool} is unavailable — ${d.reason}`;
     case 'budget.exceeded': return `⛔ token budget exceeded: ${d.used.toLocaleString()} / ${d.budget.toLocaleString()} — stopping the run`;
     case 'node.start': return d.iteration > 1 ? `started (pass ${d.iteration})` : 'started';
     case 'node.end': return `finished · ${fmtMs(d.durationMs)}${d.usage?.output ? ` · ${fmtTok(d.usage)}` : ''}${d.branch ? ` · took ${d.branch} branch` : ''}`;
