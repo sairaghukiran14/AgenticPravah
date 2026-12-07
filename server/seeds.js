@@ -124,6 +124,17 @@ const LEGACY_SEED_IDS = ['wf_research_review', 'wf_perspectives', 'wf_tools_appr
  * with the same id (the user's edits) is never overwritten. Returns the ids written.
  */
 export async function applySeeds(store, seeds = SEED_WORKFLOWS) {
+  // Database store (SaaS): offered ids are tracked per user in the seeds_offered table.
+  if (store.seedsOffered) {
+    const offered = await store.seedsOffered();
+    const added = [];
+    for (const wf of seeds) {
+      if (offered.has(wf.id)) continue;
+      if (!(await store.read('workflows', wf.id))) { await store.write('workflows', wf.id, wf); added.push(wf.id); }
+      await store.markSeedOffered(wf.id);
+    }
+    return added;
+  }
   const metaFile = path.join(store.dir, 'seeds.json');
   let offered;
   try {

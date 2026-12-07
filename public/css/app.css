@@ -101,6 +101,17 @@ code { background: var(--panel-3); padding: 1px 5px; border-radius: 4px; font-si
 .menu-item { display: flex; gap: 9px; align-items: center; width: 100%; text-align: left; border: none; background: none; padding: 7px 10px; border-radius: 7px; }
 .menu-item:hover { background: var(--panel-3); } .menu-item.danger { color: var(--bad); }
 .run-pop { right: 14px; width: 420px; }
+.popover.menu.user-menu { left: auto; right: 14px; min-width: 240px; }
+a.menu-item { color: var(--text); text-decoration: none; font-size: 13px; }
+.menu-who { padding: 8px 10px 10px; border-bottom: 1px solid var(--line); margin-bottom: 5px; display: grid; font-size: 12px; color: var(--muted); }
+.menu-who b { color: var(--text); font-size: 13px; }
+.credits-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); text-decoration: none; white-space: nowrap; }
+.credits-chip b { color: var(--text); font-variant-numeric: tabular-nums; }
+.credits-chip:hover { border-color: var(--accent); }
+.credits-chip.low { border-color: var(--warn); } .credits-chip.low b { color: var(--warn); }
+.user-btn { padding: 0; border-radius: 50%; }
+.user-btn .avatar { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; overflow: hidden; background: var(--panel-3); color: var(--accent); font-weight: 700; font-size: 12px; }
+.user-btn .avatar img { width: 100%; height: 100%; object-fit: cover; }
 .pop-title { font-weight: 600; margin-bottom: 8px; }
 .run-pop textarea { width: 100%; resize: vertical; }
 .pop-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 10px; gap: 10px; }

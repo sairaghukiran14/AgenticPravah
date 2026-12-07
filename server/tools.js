@@ -190,8 +190,8 @@ export function createTools({ workspaceDir, network = {} }) {
     risk: 'read',
     description: 'List files in the workspace sandbox directory (default: root).',
     input_schema: { type: 'object', properties: { path: { type: 'string' } } },
-    async run({ path: p = '.' }) {
-      const dir = await resolveInWorkspace(workspaceDir, p || '.');
+    async run({ path: p = '.' }, ctx = {}) {
+      const dir = await resolveInWorkspace(ctx.workspaceDir || workspaceDir, p || '.');
       const items = await fs.readdir(dir, { withFileTypes: true });
       return items.map((d) => (d.isDirectory() ? d.name + '/' : d.name)).join('\n') || '(empty)';
     },
@@ -202,8 +202,8 @@ export function createTools({ workspaceDir, network = {} }) {
     risk: 'read',
     description: 'Read a UTF-8 text file from the workspace sandbox.',
     input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
-    async run({ path: p }) {
-      const file = await resolveInWorkspace(workspaceDir, p, { mustExist: true });
+    async run({ path: p }, ctx = {}) {
+      const file = await resolveInWorkspace(ctx.workspaceDir || workspaceDir, p, { mustExist: true });
       const buf = await fs.readFile(file);
       return buf.subarray(0, MAX_FILE).toString('utf8') + (buf.length > MAX_FILE ? '\n…[truncated]' : '');
     },
@@ -214,13 +214,13 @@ export function createTools({ workspaceDir, network = {} }) {
     risk: 'write',
     description: 'Write (overwrite) a UTF-8 text file in the workspace sandbox. Creates folders as needed.',
     input_schema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'] },
-    async run({ path: p, content }) {
+    async run({ path: p, content }, ctx = {}) {
       const text = String(content ?? '');
       if (text.length > MAX_FILE) throw new Error(`Content too large (max ${MAX_FILE} chars)`);
-      const file = await resolveInWorkspace(workspaceDir, p);
+      const file = await resolveInWorkspace(ctx.workspaceDir || workspaceDir, p);
       await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, text, 'utf8');
-      return `Wrote ${text.length} chars to ${path.relative(workspaceDir, file)}`;
+      return `Wrote ${text.length} chars to ${path.relative(ctx.workspaceDir || workspaceDir, file)}`;
     },
   });
 

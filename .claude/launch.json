@@ -5,6 +5,7 @@
       "name": "pravah",
       "runtimeExecutable": "node",
       "runtimeArgs": ["server/server.js"],
+      "env": { "PRAVAH_DEV_LOGIN": "1", "PRAVAH_ADMIN_EMAILS": "admin@example.com" },
       "port": 4710
     }
   ]

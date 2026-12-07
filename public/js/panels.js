@@ -8,9 +8,9 @@ const { state } = S;
 
 // ------------------------------------------------------------ trace helpers
 const CATEGORY = {
-  'run.start': 'flow', 'run.end': 'flow', 'node.start': 'flow', 'node.end': 'flow', 'node.skip': 'flow', 'condition.eval': 'flow', 'loop.iteration': 'flow', 'loop.exhausted': 'issue', 'llm.truncated': 'issue', 'tool.unavailable': 'issue', 'budget.exceeded': 'issue',
+  'run.start': 'flow', 'run.end': 'flow', 'node.start': 'flow', 'node.end': 'flow', 'node.skip': 'flow', 'condition.eval': 'flow', 'loop.iteration': 'flow', 'loop.exhausted': 'issue', 'llm.truncated': 'issue', 'tool.unavailable': 'issue', 'budget.exceeded': 'issue', 'credits.exhausted': 'issue',
   'llm.request': 'llm', 'llm.response': 'llm',
-  'tool.call': 'tool', 'tool.result': 'tool',
+  'tool.call': 'tool', 'tool.result': 'tool', 'rag.retrieve': 'tool',
   'memory.read': 'memory', 'memory.write': 'memory', 'memory.init': 'memory',
   'permission.denied': 'issue', 'node.error': 'issue', 'approval.requested': 'issue', 'approval.resolved': 'issue',
 };
@@ -20,8 +20,10 @@ function summarize(ev) {
   const d = ev.data || {};
   switch (ev.type) {
     case 'run.start': return `Run started — input: ${clip(d.input, 70)}`;
-    case 'run.end': return `Run ${d.status}${d.error ? `: ${clip(d.error, 80)}` : ''} · ${fmtMs(d.durationMs)} · ${fmtTok(d.usage)}${d.warnings?.length ? ` · ⚠ ${d.warnings.length} warning${d.warnings.length > 1 ? 's' : ''}` : ''}`;
+    case 'run.end': return `Run ${d.status}${d.error ? `: ${clip(d.error, 80)}` : ''} · ${fmtMs(d.durationMs)} · ${fmtTok(d.usage)}${d.creditsMc != null ? ` · ${(d.creditsMc / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 })} credits` : ''}${d.warnings?.length ? ` · ⚠ ${d.warnings.length} warning${d.warnings.length > 1 ? 's' : ''}` : ''}`;
     case 'llm.truncated': return `⚠ cut off at the ${d.maxTokens}-token limit${d.droppedToolCalls?.length ? ` — tool call ${d.droppedToolCalls.join(', ')} not executed` : ''}${d.policy === 'fail' ? ' → node fails' : ' → partial answer kept'}`;
+    case 'credits.exhausted': return `⛔ out of credits after using ${(d.creditsMc / 1000).toLocaleString(undefined, { maximumFractionDigits: 2 })} — stopping the run. Buy credits on the Account page.`;
+    case 'rag.retrieve': return `📚 ${d.via === 'auto' ? 'retrieved' : 'searched'} “${clip(d.query, 50)}” → ${d.sources?.length || 0} passage${d.sources?.length === 1 ? '' : 's'}${d.sources?.length ? `: ${d.sources.slice(0, 3).map((x) => `${x.ref} ${clip(x.title, 24)}`).join(', ')}` : ''} · ${fmtMs(d.ms)}`;
     case 'tool.unavailable': return `⚠ granted tool ${d.tool} is unavailable — ${d.reason}`;
     case 'budget.exceeded': return `⛔ token budget exceeded: ${d.used.toLocaleString()} / ${d.budget.toLocaleString()} — stopping the run`;
     case 'node.start': return d.iteration > 1 ? `started (pass ${d.iteration})` : 'started';

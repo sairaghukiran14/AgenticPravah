@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Account · Pravah</title>
+  <link rel="stylesheet" href="/css/site.css" />
+</head>
+<body>
+  <header class="shell-top" id="top"></header>
+  <main class="page wrap stack">
+    <div class="row between">
+      <div>
+        <h1>Account and billing</h1>
+        <p class="muted" id="who"></p>
+      </div>
+      <div class="row">
+        <button class="btn ghost small" id="logout">Sign out</button>
+        <button class="btn danger small" id="logout-all" title="Ends every session of this account, on every device">Sign out everywhere</button>
+      </div>
+    </div>
+
+    <section class="card balance-card" id="buy">
+      <div class="balance">
+        <span class="fine">Credit balance</span>
+        <b id="balance">–</b>
+        <span class="muted">credits · 1 credit = ₹1 of model usage</span>
+      </div>
+      <div class="packs" id="packs"></div>
+      <p class="fine" id="pay-note"></p>
+    </section>
+
+    <section class="card">
+      <div class="row between"><h2>Credits used per day, last 30 days</h2><span class="fine" id="usage-total"></span></div>
+      <div class="usage-chart" id="usage-chart"></div>
+      <table class="tbl" id="usage-models"><thead><tr><th>Model</th><th class="num">Calls</th><th class="num">Credits</th></tr></thead><tbody></tbody></table>
+    </section>
+
+    <div class="grid2">
+      <section class="card">
+        <h2>Credit history</h2>
+        <table class="tbl" id="ledger"><thead><tr><th>When</th><th>What</th><th class="num">Credits</th><th class="num">Balance</th></tr></thead><tbody></tbody></table>
+      </section>
+      <section class="card">
+        <h2>Payments</h2>
+        <table class="tbl" id="payments"><thead><tr><th>When</th><th>Pack</th><th class="num">Amount</th><th>Status</th></tr></thead><tbody></tbody></table>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="row between">
+        <h2>Activity log</h2>
+        <div class="row">
+          <label class="row fine" id="all-wrap" hidden><input type="checkbox" id="audit-all" /> All users</label>
+          <select id="audit-filter" aria-label="Filter activity">
+            <option value="">All activity</option>
+            <option value="auth.">Sign-ins</option>
+            <option value="run.">Runs</option>
+            <option value="workflow.">Workflows</option>
+            <option value="credits.">Credits</option>
+            <option value="payment.">Payments</option>
+            <option value="document.">Knowledge uploads</option>
+            <option value="admin.">Admin</option>
+          </select>
+        </div>
+      </div>
+      <p class="fine">Every entry is chained to the one before it with SHA-256, so entries can't be edited or removed without detection.</p>
+      <table class="tbl" id="audit"><thead><tr><th>When</th><th>Action</th><th>Details</th><th>From</th></tr></thead><tbody></tbody></table>
+      <div class="center"><button class="btn ghost small" id="audit-more" hidden>Load older</button></div>
+    </section>
+
+    <section class="card" id="admin" hidden>
+      <div class="row between">
+        <h2>Admin: users</h2>
+        <div class="row"><span class="fine" id="verify-out"></span><button class="btn ghost small" id="verify">Verify audit chain</button></div>
+      </div>
+      <table class="tbl" id="users"><thead><tr><th>User</th><th>Role</th><th class="num">Credits</th><th>Last sign-in</th><th></th></tr></thead><tbody></tbody></table>
+    </section>
+  </main>
+  <script type="module" src="/js/account.js"></script>
+</body>
+</html>

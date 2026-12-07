@@ -91,8 +91,15 @@ export function checkShape(wf) {
       const pm = c.permissions;
       if (pm !== undefined && !isObj(pm)) p(`${label}: permissions must be an object`, id);
       else if (pm) {
-        for (const k of ['allowedHosts', 'memoryRead', 'memoryWrite']) str(pm[k], `${label}: ${k}`, id, { max: 2000 });
+        for (const k of ['allowedHosts', 'memoryRead', 'memoryWrite', 'knowledge']) str(pm[k], `${label}: ${k}`, id, { max: 2000 });
         intIn(pm.maxToolCalls, 0, 50, `${label}: max tool calls`, id);
+      }
+      const kb = c.knowledge;
+      if (kb !== undefined && !isObj(kb)) p(`${label}: knowledge settings must be an object`, id);
+      else if (kb) {
+        str(kb.collections, `${label}: knowledge collections`, id, { max: 2000 });
+        if (kb.autoRetrieve !== undefined && typeof kb.autoRetrieve !== 'boolean') p(`${label}: knowledge autoRetrieve must be true or false`, id);
+        intIn(kb.k, 1, 20, `${label}: knowledge passages`, id);
       }
       const m = c.memory;
       if (m !== undefined && !isObj(m)) p(`${label}: memory settings must be an object`, id);

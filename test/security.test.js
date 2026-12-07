@@ -13,7 +13,7 @@ import { Store } from '../server/store.js';
 import { SEED_WORKFLOWS, applySeeds } from '../server/seeds.js';
 import { loadMcpConfig, McpManager } from '../server/mcp.js';
 import { Run } from '../server/engine.js';
-import { ROOT, startServer, stopServer, apiAt } from './helpers.js';
+import { ROOT, startServer, stopServer, signIn } from './helpers.js';
 
 const tmp = (p = 'pravah-sec-') => fs.mkdtemp(path.join(os.tmpdir(), p));
 const DEMO = path.join(ROOT, 'examples/mcp/demo-server.mjs');
@@ -155,6 +155,8 @@ test('G6 schema: structural garbage is rejected before graph checks run', () => 
 test('G6 server: save and run refuse invalid workflows with the problems listed; /api/validate reports them', async () => {
   const dir = await tmp();
   const s = await startServer(path.join(dir, 'data'));
+  const { api } = await signIn(s.base);
+  const apiAt = (_base, ...rest) => api(...rest);
   try {
     const bad = goodWf(); bad.nodes[1].config.temperature = 9; bad.settings.onError = 'explode';
     const put = await apiAt(s.base, 'PUT', '/api/workflows/wf_ok', bad);

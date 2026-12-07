@@ -62,6 +62,13 @@ const mockProvider = {
         { type: 'tool_use', id: uid('tu'), name: 'write_file', input: { path: save[1], content: body } },
       ], 'tool_use');
     }
+    // 2a) knowledge base: search once with the task, then answer citing the first passage.
+    if (has('knowledge_search') && !used.has('knowledge_search')) {
+      return reply([
+        { type: 'text', text: 'Let me check the knowledge base first.' },
+        { type: 'tool_use', id: uid('tu'), name: 'knowledge_search', input: { query: userText.trim().slice(0, 300) } },
+      ], 'tool_use');
+    }
     // 2b) MCP tools: call each granted one once, in order, filling text fields with the task
     //     (lets the "MCP tools demo" example run offline against examples/mcp/demo-server.mjs).
     const nextMcp = tools.find((t) => t.name.startsWith('mcp__') && !used.has(t.name));
@@ -97,11 +104,14 @@ const mockProvider = {
     const task = userText.replace(/\s+/g, ' ').trim().slice(0, 140);
     const revisedTag = /revis/i.test(system) || /Feedback:/.test(userText) ? ' (revised)' : '';
     const tool = lastToolResult ? `\n\nTool result used: ${lastToolResult.slice(0, 200)}` : '';
+    // Auto-retrieved passages arrive in the system prompt; cite the first one like a real model would.
+    const kb = /# Knowledge base\n[\s\S]*?\[(S\d+)\]/.exec(system) || /\[(S\d+)\]/.exec(lastToolResult);
+    const cite = kb ? `\n• Sources: grounded in the knowledge base [${kb[1]}]` : '';
     const text =
       `[${model}] ${persona}${revisedTag}\n\n` +
       `Task: "${task}${userText.length > 140 ? '…' : ''}"\n\n` +
       `• Focus areas: ${focus}\n• Approach: break it down, apply the role instructions, hand off a concise result\n• Outcome: simulated response — switch this agent to a Claude model for real output` +
-      tool;
+      cite + tool;
     return reply([{ type: 'text', text }]);
   },
 };

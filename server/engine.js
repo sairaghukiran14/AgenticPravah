@@ -6,6 +6,7 @@
 // skipped and the skip propagates. Independent branches run in parallel.
 //
 // Everything that happens is emitted as a trace event (see `emit`).
+import { formatSources } from './rag.js';
 import { evaluate, parse, CONDITION_FUNCTIONS } from '../shared/expr.js';
 import { validateWorkflow, uid, loopBody, loopLimit, reachable } from '../shared/graph.js';
 import { buildScope, renderTemplate, nodeSlugs } from '../shared/scope.js';
@@ -39,6 +40,10 @@ export class Run {
    * @param {object} [o.initialMemory]
    * @param {number} [o.approvalTimeoutMs]
    * @param {object} [o.providers]  override provider lookup (tests)
+   * @param {string} [o.userId]     account that owns the run (SaaS); passed to tools
+   * @param {(c: {model: string, usage: {input: number, output: number}, kind?: string}) => Promise<{mc: number, exhausted: boolean}>} [o.meter]
+   *        charges the account after every model / embedding call; `exhausted` stops the run
+   * @param {object} [o.services]   extra capabilities handed to tools via ctx (e.g. { rag })
    */
   constructor(o) {
     this.id = o.id || uid('run');
@@ -46,6 +51,10 @@ export class Run {
     this.input = o.input ?? '';
     this.tools = o.tools;
     this.workspaceDir = o.workspaceDir;
+    this.userId = o.userId || null;
+    this.meter = o.meter || null;
+    this.services = o.services || {};
+    this.creditsMc = 0; // millicredits charged so far (SaaS metering)
     this.getProvider = o.providerFor || providerFor;
     this.isModelAvailable = o.modelAvailable || modelAvailable;
     this.approvalTimeoutMs = o.approvalTimeoutMs ?? 10 * 60_000;
@@ -276,6 +285,7 @@ export class Run {
     this.finalOutput = finalOutput ?? '';
     this.emit('run.end', null, {
       status, error, durationMs: this.endedAt - this.startedAt, usage: this.usage,
+      ...(this.meter ? { creditsMc: this.creditsMc } : {}),
       ...(this.warnings.length ? { warnings: this.warnings } : {}),
       outputs: this.outputs.map((o) => ({ nodeId: o.nodeId, name: o.name, text: clip(o.text, 20000) })),
       finalOutput: clip(this.finalOutput, 20000),
@@ -391,8 +401,25 @@ export class Run {
       text: clip(resp.content.filter((b) => b.type === 'text').map((b) => b.text).join('\n'), 4000),
       toolCalls: resp.content.filter((b) => b.type === 'tool_use').map((b) => ({ name: b.name, input: b.input })),
     });
+    await this.chargeCredits(node, { model, usage: resp.usage });
     this.checkBudget(node);
     return resp;
+  }
+
+  /** SaaS metering: charge the account for a call that just happened; stop the run when credits run out. */
+  async chargeCredits(node, { model, usage, kind = 'llm' }) {
+    if (!this.meter) return;
+    const r = await this.meter({ model, usage, kind });
+    this.creditsMc += r.mc || 0;
+    if (!r.exhausted) return;
+    const msg = 'Out of credits: this run was stopped. Buy credits to continue.';
+    if (!this.budgetExceeded) {
+      this.budgetExceeded = true;
+      this.error = msg;
+      this.emit('credits.exhausted', node?.id ?? null, { creditsMc: this.creditsMc, balanceMc: r.balanceMc });
+      this.controller.abort(new BudgetError(msg));
+    }
+    throw new BudgetError(msg);
   }
 
   /** Per-run token budget (settings.maxRunTokens; 0 / empty = unlimited). Exceeding it stops the run. */
@@ -435,6 +462,24 @@ export class Run {
     const userText = renderTemplate(cfg.prompt || '{{inputs}}', {
       ...scope, memory: this.memory.values(),
     }) || scope.input || '(no input)';
+
+    // ---- knowledge base (RAG): retrieve before the first model call, cite as [S1]…
+    const kb = cfg.knowledge || {};
+    if (kb.autoRetrieve && String(kb.collections || '').trim()) {
+      const rag = this.services.rag;
+      if (!rag) {
+        this.warn(node, 'knowledge-unavailable', 'Knowledge retrieval is not available on this server; the agent ran without it.');
+      } else {
+        const collections = String(kb.collections).split(',').map((x) => x.trim()).filter(Boolean);
+        const query = String(scope.input || userText).slice(0, 2000);
+        const result = await rag.search(query, { collections, k: Number(kb.k) || 5, charge: (c) => this.chargeCredits(node, c) });
+        this.emit('rag.retrieve', node.id, {
+          query: clip(query, 300), via: 'auto', ms: result.ms,
+          sources: result.sources.map(({ ref, title, heading, score, documentId }) => ({ ref, title, heading, score, documentId })),
+        });
+        if (result.sources.length) system += `\n\n# Knowledge base\n${formatSources(result)}`;
+      }
+    }
 
     // ---- granted tools
     const grants = (cfg.tools || []).filter((g) => this.tools.has(g.name));
@@ -519,6 +564,12 @@ export class Run {
         memory: this.memory,
         signal: this.controller.signal,
         nodeId: node.id,
+        workspaceDir: this.workspaceDir,
+        userId: this.userId,
+        services: this.services,
+        // tools that call paid services (embeddings, reranking) report usage here
+        charge: (c) => this.chargeCredits(node, c),
+        emit: (type, data) => this.emit(type, node.id, data),
         onMemoryRead: (keys) => this.emit('memory.read', node.id, { keys, via: 'tool' }),
         writeMemory: (key, value, mode) => {
           const entry = this.memory.set(key, value, { by: node.name, mode });
@@ -553,6 +604,7 @@ export class Run {
       startedAt: this.startedAt ? new Date(this.startedAt).toISOString() : null,
       durationMs: this.endedAt ? this.endedAt - this.startedAt : null,
       usage: this.usage,
+      ...(this.meter ? { creditsMc: this.creditsMc } : {}),
       warnings: this.warnings,
       finalOutput: this.finalOutput ?? null,
       outputs: this.outputs,
