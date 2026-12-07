@@ -139,6 +139,13 @@ export function validateWorkflow(wf, opts = {}) {
       if (!ins.length) warn('Agent has no inputs; it will only see the run input.', n.id);
       if (!outs.length) warn('Agent output is not connected to anything.', n.id);
       const tools = (cfg.tools || []).map((t) => t.name);
+      if (opts.toolAvailable) {
+        for (const t of tools) {
+          if (opts.toolAvailable(t) === false) {
+            warn(t.startsWith('mcp__') ? `Tool "${t}" is not available — its MCP server is not connected or no longer offers it.` : `Tool "${t}" does not exist.`, n.id);
+          }
+        }
+      }
       if (tools.includes('http_fetch') && !String(cfg.permissions?.allowedHosts || '').trim()) {
         warn('http_fetch is enabled but no allowed hosts are set — every request will be denied.', n.id);
       }

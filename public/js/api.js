@@ -10,6 +10,7 @@ async function req(method, url, body) {
 }
 
 export const meta = () => req('GET', '/api/meta');
+export const reloadMcp = () => req('POST', '/api/mcp/reload', {});
 export const listWorkflows = () => req('GET', '/api/workflows');
 export const getWorkflow = (id) => req('GET', `/api/workflows/${id}`);
 export const createWorkflow = (wf) => req('POST', '/api/workflows', wf || {});

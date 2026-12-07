@@ -1,6 +1,7 @@
 // Right-hand inspector: configure the selected node / edge, or the workflow itself.
 import { h, icon, clip, fmtMs, fmtTok, toast, fill } from './util.js';
 import * as S from './store.js';
+import * as api from './api.js';
 import { parse, evaluate, CONDITION_FUNCTIONS } from '/shared/expr.js';
 import { buildScope, nodeSlugs } from '/shared/scope.js';
 
@@ -99,11 +100,16 @@ function toolsSection(node) {
     const hasHttp = !!granted('http_fetch');
     const hasMemRead = !!granted('memory_get') || !!granted('memory_list');
     const hasMemWrite = !!granted('memory_set');
-    host.replaceChildren(
-      h('div', { class: 'tool-list' }, tools.map((t) => {
+    const builtins = tools.filter((t) => !t.source);
+    const byServer = new Map();
+    for (const t of tools) if (t.source?.type === 'mcp') (byServer.get(t.source.server) || byServer.set(t.source.server, []).get(t.source.server)).push(t);
+    const servers = new Map((state.meta.mcp?.servers || []).map((s) => [s.name, s]));
+    // granted MCP tools that the server no longer offers (server down / tool removed)
+    const missing = cfg.tools.filter((g) => !tools.some((t) => t.name === g.name));
+    const row = (t) => {
         const g = granted(t.name);
         return h('div', { class: `tool-row ${g ? 'on' : ''}` },
-          h('label', { class: 'tool-main', title: t.description },
+          h('label', { class: 'tool-main', title: `${t.name}\n\n${t.description}` },
             h('input', { type: 'checkbox', checked: !!g, onChange: (e) => {
               S.updateNode(node.id, (n) => {
                 if (e.target.checked) {
@@ -114,13 +120,21 @@ function toolsSection(node) {
               }, `tools:${node.id}`);
               render();
             } }),
-            h('span', { class: 'tool-name mono' }, t.name),
+            h('span', { class: 'tool-name mono' }, t.source ? t.source.tool : t.name),
             h('span', { class: `risk r-${t.risk}` }, t.risk)),
           g ? h('label', { class: 'approve', title: 'Pause the run and ask a human before every call' },
             h('input', { type: 'checkbox', checked: !!g.approval, onChange: (e) => S.updateNode(node.id, () => { g.approval = e.target.checked; }, `tools:${node.id}`) }),
             icon('lock', 12), 'ask') : null,
-          h('div', { class: 'tool-desc' }, clip(t.description, 110)));
-      })),
+          h('div', { class: 'tool-desc' }, clip(t.description.replace(/ \[MCP server "[^"]+"\]$/, ''), 110)));
+    };
+    fill(host,
+      h('div', { class: 'tool-list' }, builtins.map(row)),
+      [...byServer].map(([server, list]) => h('div', { class: 'tool-group' },
+        h('div', { class: 'tool-group-head' }, h('span', { class: `dot mcp-${servers.get(server)?.status || 'ready'}` }), 'MCP · ', h('b', null, server), h('span', { class: 'hint' }, `${list.length} tool${list.length > 1 ? 's' : ''}`)),
+        h('div', { class: 'tool-list' }, list.map(row)))),
+      missing.length ? h('div', { class: 'banner warn' }, icon('alert', 14), `Granted but unavailable: ${missing.map((m) => m.name).join(', ')}. Its MCP server is not connected; the agent will run without it.`,
+        h('button', { class: 'btn small', onClick: () => { S.updateNode(node.id, (n) => { n.config.tools = n.config.tools.filter((x) => tools.some((t) => t.name === x.name)); }, `tools:${node.id}`); render(); } }, 'Remove')) : null,
+      byServer.size ? h('div', { class: 'note' }, icon('shield', 13), 'MCP tools that are not marked read-only by their server start as “ask”: every call waits for your approval.') : null,
       hasHttp ? field('Allowed hosts', input(cfg.permissions.allowedHosts, (v) => S.updateNode(node.id, (n) => { n.config.permissions.allowedHosts = v; }, `perm:${node.id}`), { placeholder: 'api.github.com, *.wikipedia.org' }), 'Comma separated. Empty = deny all. Private / loopback addresses are always blocked.') : null,
       hasMemRead ? field('Memory keys it may read', input(cfg.permissions.memoryRead, (v) => S.updateNode(node.id, (n) => { n.config.permissions.memoryRead = v; }, `perm:${node.id}`), { placeholder: '* or plan, notes*' }), 'Glob patterns. Empty = none.') : null,
       hasMemWrite ? field('Memory keys it may write', input(cfg.permissions.memoryWrite, (v) => S.updateNode(node.id, (n) => { n.config.permissions.memoryWrite = v; }, `perm:${node.id}`), { placeholder: '* or draft' }), 'Glob patterns. Empty = none.') : null,
@@ -298,6 +312,7 @@ function workflowEditor() {
         toast(`${agents.length} agent(s) now use ${v}`);
       }), 'Handy for switching the examples from the Simulator to Claude.'),
     ]),
+    mcpSection(),
     section('Shortcuts', 'sparkle', [
       h('div', { class: 'kbd-list' },
         [['⌘/Ctrl + Enter', 'Run'], ['⌘/Ctrl + Z / ⇧Z', 'Undo / redo'], ['⌘/Ctrl + D', 'Duplicate node'], ['⌫ / Delete', 'Delete selection'], ['Scroll', 'Pan'], ['⌘/Ctrl + Scroll', 'Zoom']]
@@ -306,6 +321,31 @@ function workflowEditor() {
 }
 
 const stat = (n, label) => h('div', { class: 'stat' }, h('b', null, n), label);
+
+function mcpSection() {
+  const m = state.meta.mcp || { servers: [], errors: [] };
+  const file = (m.configFile || 'mcp.json').split(/[\\/]/).pop();
+  let busy = false;
+  const reload = async (e) => {
+    if (busy) return;
+    busy = true;
+    e.currentTarget.disabled = true;
+    try { await api.reloadMcp(); await S.refreshMeta(); toast('MCP servers reloaded'); }
+    catch (err) { toast(err.message, 'error'); }
+    finally { busy = false; }
+  };
+  const rows = m.servers.map((s) => h('div', { class: `mcp-row s-${s.status}` },
+    h('div', { class: 'mcp-top' }, h('span', { class: `dot mcp-${s.status}` }), h('b', null, s.name),
+      h('span', { class: 'hint' }, s.status === 'ready' ? `${s.toolCount} tool${s.toolCount === 1 ? '' : 's'}` : s.status)),
+    h('div', { class: 'mcp-target mono', title: s.target }, s.transport === 'http' ? `HTTP · ${s.target}` : clip(s.target, 60)),
+    s.error ? h('div', { class: 'mcp-err' }, s.error) : null));
+  return section('MCP servers', 'tool', [
+    rows.length ? h('div', { class: 'mcp-list' }, rows) : h('div', { class: 'hint' }, 'No MCP servers configured.'),
+    ...(m.errors || []).map((e) => h('div', { class: 'banner bad' }, icon('alert', 14), e)),
+    h('div', { class: 'note' }, icon('shield', 13), h('span', null, 'Servers are configured only in ', h('code', null, file), ' on the server machine (see ', h('code', null, 'mcp.example.json'), '), never in a workflow, so importing a workflow cannot start programs. Grant their tools per agent like built-in tools.')),
+    h('button', { class: 'btn small', onClick: reload }, icon('runs', 13), `Reload ${file}`),
+  ], { count: m.servers.length || undefined });
+}
 function issueRow(i, kind) {
   return h('button', { class: `issue ${kind}`, onClick: () => i.nodeId && S.select({ type: 'node', id: i.nodeId }) },
     icon(kind === 'error' ? 'alert' : 'alert', 13), h('span', null, i.nodeId ? h('b', null, `${S.findNode(i.nodeId)?.name}: `) : null, i.message));

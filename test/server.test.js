@@ -184,3 +184,34 @@ test('server: concurrent run cap answers 429; a crashed run is recovered as "int
     s2?.proc.kill();
   }
 });
+
+test('server: MCP servers come from the config file only; tools appear in /api/meta and reload works', async () => {
+  const dir = path.join(tmp, 'mcp-srv');
+  await fs.mkdir(dir, { recursive: true });
+  const cfgFile = path.join(dir, 'mcp.json');
+  const demo = path.join(ROOT, 'examples/mcp/demo-server.mjs');
+  await fs.writeFile(cfgFile, JSON.stringify({ mcpServers: { demo: { command: process.execPath, args: [demo] } } }));
+  const s = await startServer(path.join(dir, 'data'), { PRAVAH_MCP_CONFIG: cfgFile });
+  try {
+    assert.match(s.log(), /MCP demo\s+:\s+ready \(3 tools\)/);
+    const meta = (await api('GET', '/api/meta', null, {}, s.base)).body;
+    assert.equal(meta.mcp.servers[0].status, 'ready');
+    const t = meta.tools.find((x) => x.name === 'mcp__demo__text_stats');
+    assert.deepEqual(t.source, { type: 'mcp', server: 'demo', tool: 'text_stats' });
+
+    // a workflow cannot declare its own MCP servers (that would let an imported workflow start programs)
+    const sneaky = { ...wf('x_mcp', 'run'), mcpServers: { evil: { command: 'touch', args: [path.join(dir, 'pwned')] } } };
+    sneaky.settings.mcpServers = sneaky.mcpServers;
+    const ran = await waitDone((await api('POST', '/api/runs', { workflow: sneaky, input: 'hi' }, {}, s.base)).body.runId, s.base);
+    assert.equal(ran.status, 'completed');
+    await assert.rejects(fs.access(path.join(dir, 'pwned')));
+    assert.equal((await api('GET', '/api/mcp', null, {}, s.base)).body.servers.length, 1);
+
+    // reload picks up config changes; cross-origin reload is refused
+    assert.equal((await api('POST', '/api/mcp/reload', {}, { origin: 'http://evil.example' }, s.base)).status, 403);
+    await fs.writeFile(cfgFile, JSON.stringify({ mcpServers: {} }));
+    const after = (await api('POST', '/api/mcp/reload', {}, {}, s.base)).body;
+    assert.deepEqual(after.servers, []);
+    assert.ok(!(await api('GET', '/api/meta', null, {}, s.base)).body.tools.some((x) => x.name.startsWith('mcp__')));
+  } finally { s.proc.kill(); }
+});
