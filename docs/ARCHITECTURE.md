@@ -758,6 +758,9 @@ flowchart LR
 | Abuse / brute force | Fixed-window rate limits per IP: sign-in 30/min, run starts 30/min, API 600/min; per-account limit on concurrent runs | Limits are per process (use a shared store when scaling out) |
 | Tampering with history | Hash-chained audit log, verifiable by admins (AD-50) | Database superusers can rewrite the whole chain |
 | XSS / clickjacking on the hosted site | Strict `Content-Security-Policy` (scripts only from self and Razorpay Checkout), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy`, HSTS on https; UI builds DOM with `textContent` | `style-src 'unsafe-inline'` remains for inline layout styles |
+| One account reads another's data through a shared MCP server that keeps state | Account id in `_meta` on every call; `"access": "admins"` per server; server details admin-only (AD-53) | A stateful server that ignores `_meta` and is left open to everyone **does** leak between accounts: review every server in `mcp.json` |
+| Probing for other accounts' objects by id | Every object route answers 404 for ids outside the account; listings and searches are scoped; checked route by route by the security sweep | — |
+| Malformed requests used to find internals | Bad JSON, bad URL encoding, bad ids and oversized bodies get 4xx with a plain message; unexpected errors get a generic 500 and are logged server-side with a request id | — |
 | Hostile uploaded documents | Text-only types (415 otherwise); 2M chars per document; HTML stripped to text; passages are clearly delimited as sources in the prompt | Prompt injection through a document is **not eliminated** (G8) |
 
 ### 9.4 MCP tools
@@ -785,7 +788,7 @@ sequenceDiagram
 
 | Aspect | Behaviour |
 |---|---|
-| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. `"approval": "always"` makes every call to that server's tools wait for a human, whatever the workflow says (AD-43). See `mcp.example.json`. |
+| **Configuration** | `mcp.json` next to the app (or `PRAVAH_MCP_CONFIG`), same shape as other MCP clients: `{"mcpServers": {"name": {"command", "args", "env", "cwd"} or {"url", "headers"}}}`. `${VAR}` is expanded from the server's environment, so tokens can stay out of the file. `"disabled": true` skips a server. `"approval": "always"` makes every call to that server's tools wait for a human, whatever the workflow says (AD-43). `"access": "admins"` limits the server to admin accounts (AD-53). See `mcp.example.json`. |
 | **Transports** | stdio (child process, newline-delimited JSON-RPC) and Streamable HTTP (POST, JSON or SSE replies, `Mcp-Session-Id`). Protocol version `2025-06-18`. |
 | **Naming** | `mcp__<server>__<tool>`, sanitised to `[A-Za-z0-9_-]`, at most 64 characters, made unique. |
 | **Risk** | `annotations.readOnlyHint: true` → `read`; anything else → `write`, which makes the inspector default it to **ask** when you grant it. On an `"approval": "always"` server every tool is `write` and its *ask* box is locked on. |
@@ -829,7 +832,7 @@ All behaviour is observable through one append-only list of events per run (`run
 
 ## 11. Architectural decision log
 
-Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js`, `test/security.test.js`, `test/server.test.js`, `test/saas.test.js` and `test/rag.test.js`.
+Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-off** · **How to verify**. Test names refer to `test/engine.test.js`, `test/hardening.test.js`, `test/mcp.test.js`, `test/security.test.js`, `test/server.test.js`, `test/saas.test.js`, `test/rag.test.js` and `test/leak.test.js`.
 
 ### Platform and structure
 
@@ -1125,10 +1128,11 @@ Format: **Decision** · **Why** · **Rejected alternatives** · **Cost / trade-o
 - *Rejected:* giving every agent all collections (least privilege matters once documents are private).
 - *Verify:* test `rag in runs: …` (auto, tool, permission refused, other account sees nothing).
 
-**AD-53 — MCP servers are operator-wide; only admins can see or reload them**
-- *Why:* `mcp.json` starts processes on the server, so it stays an operator file (AD-35). In a multi-tenant deployment every account may *use* granted MCP tools, but server commands, URLs and errors are visible only to admins, and only admins can reload.
-- *Cost:* no per-account MCP servers yet (each tenant bringing its own remote MCP server with OAuth is the next step).
-- *Verify:* test `saas audit: … admin guards`.
+**AD-53 — MCP servers are operator-wide; accounts are identified on every call; servers can be admin-only**
+- *Why:* `mcp.json` starts processes on the server, so it stays an operator file (AD-35). One server process serves every account, so a server that keeps state could hand one account's data to another. Two controls: every `tools/call` carries the caller's account id in `_meta` (`"pravah/account"`) so a server can keep accounts apart (the demo server keeps notes per account), and `"access": "admins"` in `mcp.json` limits a server to admin accounts' agents (its tools are hidden from everyone else and refused at call time). Server commands, URLs and errors are visible only to admins, and only admins can reload.
+- *Rejected:* one process per account (cost and process count grow with accounts); trusting every server to be stateless.
+- *Cost:* a stateful server that ignores `_meta` must be set to `"access": "admins"`, or it leaks between accounts. No per-account MCP servers yet (each account bringing its own remote MCP server with OAuth is the next step).
+- *Verify:* tests `sweep mcp: …` and `saas audit: … admin guards`.
 
 ---
 
@@ -1307,6 +1311,8 @@ Tick these off to be confident the architecture holds. "Auto" items are covered 
 - [ ] **Auto** — Google sign-in uses PKCE, single-use state and nonce; bad audience or nonce is refused (`saas auth: Google sign-in uses PKCE …`).
 - [ ] **Auto** — Payments credit exactly once through Checkout and webhook; forged signatures are refused (`saas billing: …`).
 - [ ] **Auto** — The audit chain detects edits and deletions (`saas audit: editing, deleting …`).
+- [ ] **Auto** — Every route's sign-in, admin and same-origin rules, cross-account access to every object, the per-account file sandbox, error bodies, static paths, headers, sessions, payments and rate limits (`sweep …` in `test/leak.test.js`; the route list is read from `server.js`, so new routes are covered automatically).
+- [ ] **Manual** — For each server in `mcp.json`: does it keep state or hold credentials? If it does not separate accounts by `_meta["pravah/account"]`, set `"access": "admins"` on it.
 - [ ] **Manual** — In production: `NODE_ENV=production`, `PUBLIC_URL` on https, `PRAVAH_DEV_LOGIN` unset, Razorpay webhook secret set, `PRAVAH_ADMIN_EMAILS` set to your own address only.
 
 ### Operations
@@ -1353,7 +1359,8 @@ public/   landing.html  login.html  index.html (the app, /app)  account.html  kn
           site landing login account knowledge how)
 docs/     ARCHITECTURE.md                      this document (also rendered at /how-it-works.html)
 test/     engine.test.js  hardening.test.js  mcp.test.js  security.test.js  server.test.js  docs.test.js
-          saas.test.js (auth, tenancy, credits, payments, audit)  rag.test.js (chunking, retrieval, agents)  helpers.js
+          saas.test.js (auth, tenancy, credits, payments, audit)  rag.test.js (chunking, retrieval, agents)
+          leak.test.js (security sweep: every route, cross-account leaks, sandbox, errors, headers, sessions)  helpers.js
 examples/ mcp/demo-server.mjs                  a zero-dependency MCP server to try MCP offline
 mcp.example.json                               template for mcp.json (your MCP servers; git-ignored)
 .github/  workflows/ci.yml                     npm test on Node 20 and 22

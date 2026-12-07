@@ -8,6 +8,7 @@
 //
 // Transports: stdio (newline-delimited JSON-RPC on a child process) and Streamable HTTP
 // (JSON-RPC over POST; the reply is JSON or an SSE stream).
+import { PermissionError } from './tools.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -49,9 +50,15 @@ export async function loadMcpConfig(file) {
     if (c.approval !== undefined && c.approval !== 'always' && c.approval !== 'default') {
       errors.push(`Server "${name}": "approval" must be "always" or "default"`); continue;
     }
+    if (c.access !== undefined && c.access !== 'everyone' && c.access !== 'admins') {
+      errors.push(`Server "${name}": "access" must be "everyone" or "admins"`); continue;
+    }
     // approval "always": every call to every tool of this server waits for a human, whatever the
     // workflow says (the workflow JSON can't switch it off; only this file can).
-    const common = { name, timeoutMs: Number(c.timeoutMs) || DEFAULT_CALL_MS, approval: c.approval === 'always' ? 'always' : 'default' };
+    const common = { name, timeoutMs: Number(c.timeoutMs) || DEFAULT_CALL_MS, approval: c.approval === 'always' ? 'always' : 'default',
+      // access "admins": only admin accounts' agents may call this server (use it for servers that keep
+      // state or hold credentials and do not separate accounts themselves).
+      access: c.access === 'admins' ? 'admins' : 'everyone' };
     if (c.url) {
       let url;
       try { url = new URL(expand(c.url)); } catch { errors.push(`Server "${name}": invalid url`); continue; }
@@ -259,11 +266,14 @@ export class McpClient {
   }
 
   /** Call a tool; returns text. Tool-level errors (isError) throw. Reconnects once if the server went away. */
-  async callTool(name, args, { signal } = {}) {
+  async callTool(name, args, { signal, account } = {}) {
     if (this.status !== 'ready') {
       try { await this.connect(); } catch (e) { throw new McpError(`MCP server "${this.name}" is not connected: ${e.message}`); }
     }
-    const r = await this.request('tools/call', { name, arguments: args || {} }, { signal, timeoutMs: this.cfg.timeoutMs });
+    // Every server is shared by all accounts; the caller's account id goes in _meta so a server that
+    // keeps state can keep each account's data apart (see examples/mcp/demo-server.mjs).
+    const params = { name, arguments: args || {}, ...(account ? { _meta: { 'pravah/account': account } } : {}) };
+    const r = await this.request('tools/call', params, { signal, timeoutMs: this.cfg.timeoutMs });
     const text = contentToText(r);
     if (r?.isError) throw new McpError(text || `MCP tool "${name}" reported an error`);
     return text;
@@ -280,7 +290,7 @@ export class McpClient {
 
   describe() {
     return {
-      name: this.name, transport: this.cfg.transport, status: this.status, error: this.error, approval: this.cfg.approval || 'default',
+      name: this.name, transport: this.cfg.transport, status: this.status, error: this.error, approval: this.cfg.approval || 'default', access: this.cfg.access || 'everyone',
       target: this.cfg.transport === 'http' ? new URL(this.cfg.url).origin : [this.cfg.command, ...this.cfg.args].join(' '),
       server: this.serverInfo ? `${this.serverInfo.name || ''} ${this.serverInfo.version || ''}`.trim() : null,
       toolCount: this.tools.length, stderr: this.stderr.trim().split('\n').slice(-3).join('\n') || null,
@@ -356,10 +366,16 @@ export class McpManager {
           name,
           risk: ann.readOnlyHint && !always ? 'read' : 'write',
           ...(always ? { requireApproval: true } : {}),
+          ...(client.cfg?.access === 'admins' ? { adminsOnly: true } : {}),
           source: { type: 'mcp', server: client.name, tool: t.name, destructive: ann.destructiveHint !== false && !ann.readOnlyHint, openWorld: ann.openWorldHint !== false },
           description: `${t.title || t.annotations?.title ? `${t.title || t.annotations.title}: ` : ''}${t.description || '(no description)'} [MCP server "${client.name}"]`,
           input_schema: t.inputSchema && typeof t.inputSchema === 'object' ? t.inputSchema : { type: 'object', properties: {} },
-          run: (input, ctx) => client.callTool(t.name, input, { signal: ctx.signal }),
+          run: async (input, ctx) => {
+            if (client.cfg?.access === 'admins' && ctx.userRole && ctx.userRole !== 'admin') {
+              throw new PermissionError(`MCP server "${client.name}" is limited to admin accounts`);
+            }
+            return client.callTool(t.name, input, { signal: ctx.signal, account: ctx.userId || undefined });
+          },
         });
       }
     }

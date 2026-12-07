@@ -7,7 +7,7 @@ Node ≥ 20, three vetted dependencies (`pg`, `@electric-sql/pglite`, `@electric
 ```bash
 npm ci
 PRAVAH_DEV_LOGIN=1 npm start   # http://127.0.0.1:4710 — sign in with any email (local only)
-npm test                       # engine, loops, MCP, tools, security, SaaS, RAG, server and docs tests (also run in CI)
+npm test                       # engine, loops, MCP, tools, security sweep, SaaS, RAG, server and docs tests (also run in CI)
 ```
 
 To use real Claude models, start the server with a key (it never reaches the browser):
@@ -132,6 +132,7 @@ Agents can use tools from any [MCP](https://modelcontextprotocol.io) server. Lis
 Then **Workflow → MCP servers → Reload** (admins only; MCP servers are shared by all accounts on the server, and only admins see their configuration). Each server's tools appear in the agent inspector as `mcp__<server>__<tool>` and are granted per agent like built-in tools: same approvals, budgets, trace and result clipping. Tools the server does not mark read-only start as **ask**. Don't trust a server's read-only claims? Add `"approval": "always"` to it: every call of every tool of that server then waits for you, and no workflow can turn that off.
 
 - Servers are defined **only** in that file, never in a workflow, so importing a workflow cannot start programs.
+- One server process is shared by every account. Each call carries the caller's account id in `_meta["pravah/account"]` so a server can keep accounts apart (the demo server keeps notes per account). For a server that keeps state or holds credentials and does **not** do that, add `"access": "admins"`: only admin accounts' agents can use it.
 - stdio servers get a minimal environment; pass what they need under `env` (`${VAR}` reads from Pravah's environment).
 - Supported: tools over stdio and Streamable HTTP. Not yet: resources, prompts, sampling, OAuth sign-in.
 - `examples/mcp/demo-server.mjs` is a ~100-line MCP server with no dependencies you can copy. The **MCP tools demo** example workflow uses it (runs offline on the Simulator).

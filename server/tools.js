@@ -110,6 +110,8 @@ async function guardedFetch(rawUrl, allowedHosts, signal, net0, hops = 0) {
 
 // ---------- filesystem sandbox ----------
 async function resolveInWorkspace(root, rel, { mustExist = false } = {}) {
+  // The server's shared registry has no root of its own; each run passes its account's folder.
+  if (!root) throw new PermissionError('File tools have no workspace in this run');
   if (typeof rel !== 'string' || !rel.trim()) throw new Error('path is required');
   await fs.mkdir(root, { recursive: true });
   const realRoot = await fs.realpath(root);

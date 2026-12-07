@@ -9,7 +9,9 @@
 // With DEMO_TEST_TOOLS=1 it also exposes tools used by Pravah's tests: fail, sleep, big, env.
 import readline from 'node:readline';
 
-const notes = [];
+// Notes are kept per account: Pravah sends the caller's account id in _meta, so accounts never see each other's notes.
+const notebooks = new Map();
+const notesFor = (account) => (notebooks.get(account) || notebooks.set(account, []).get(account));
 const TOOLS = [
   {
     name: 'text_stats', title: 'Text statistics',
@@ -27,14 +29,14 @@ const TOOLS = [
     description: 'Append a note to the notebook kept by this MCP server.',
     inputSchema: { type: 'object', properties: { note: { type: 'string' } }, required: ['note'] },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    run: ({ note }) => { notes.push(String(note)); return `Saved note #${notes.length}`; },
+    run: ({ note }, account) => { const notes = notesFor(account); notes.push(String(note)); return `Saved note #${notes.length}`; },
   },
   {
     name: 'notes_list', title: 'List notes',
     description: 'List every note added to the notebook so far.',
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, openWorldHint: false },
-    run: () => (notes.length ? notes.map((n, i) => `${i + 1}. ${n}`).join('\n') : '(no notes yet)'),
+    run: (_args, account) => { const notes = notesFor(account); return notes.length ? notes.map((n, i) => `${i + 1}. ${n}`).join('\n') : '(no notes yet)'; },
   },
 ];
 
@@ -69,7 +71,7 @@ rl.on('line', async (line) => {
       const tool = TOOLS.find((t) => t.name === params?.name);
       if (!tool) return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool ${params?.name}` } });
       try {
-        const text = await tool.run(params.arguments || {});
+        const text = await tool.run(params.arguments || {}, String(params._meta?.['pravah/account'] ?? ''));
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }] } });
       } catch (e) {
         return send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: e.message }], isError: true } });

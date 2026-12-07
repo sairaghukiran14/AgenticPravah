@@ -52,6 +52,7 @@ export class Run {
     this.tools = o.tools;
     this.workspaceDir = o.workspaceDir;
     this.userId = o.userId || null;
+    this.userRole = o.userRole || null;
     this.meter = o.meter || null;
     this.services = o.services || {};
     this.creditsMc = 0; // millicredits charged so far (SaaS metering)
@@ -566,6 +567,7 @@ export class Run {
         nodeId: node.id,
         workspaceDir: this.workspaceDir,
         userId: this.userId,
+        userRole: this.userRole,
         services: this.services,
         // tools that call paid services (embeddings, reranking) report usage here
         charge: (c) => this.chargeCredits(node, c),

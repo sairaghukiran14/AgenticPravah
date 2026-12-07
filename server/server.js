@@ -42,7 +42,8 @@ const MAX_RUNS_PER_USER = Math.max(1, Number(env.PRAVAH_MAX_RUNS_PER_USER) || 2)
 const LOG_REQUESTS = env.PRAVAH_LOG !== 'off';
 
 let db, store, auth, audit, credits, rag;
-const tools = createTools({ workspaceDir: WORKSPACE });
+// No default folder: file tools only work inside the run's own account folder (WORKSPACE/<user id>).
+const tools = createTools({ workspaceDir: null });
 addRagTools(tools);
 // MCP servers come only from this file (never from workflow JSON). Their tools join `tools` and are
 // shared by every account, so only configure servers that are safe to share (see docs §9.4).
@@ -80,15 +81,22 @@ const json = (res, status, body, headers = {}) => {
 };
 const redirect = (res, to, headers = {}) => { res.writeHead(302, { location: to, 'cache-control': 'no-store', ...SECURITY_HEADERS, ...headers }); res.end(); };
 
-async function readRaw(req, limit = 2_000_000) {
-  const chunks = [];
-  let size = 0;
-  for await (const c of req) {
-    size += c.length;
-    if (size > limit) throw new HttpError(413, 'Request body too large');
-    chunks.push(c);
-  }
-  return Buffer.concat(chunks);
+function readRaw(req, limit = 2_000_000) {
+  // Over the limit: keep reading (and discarding) so the client gets a clean 413 instead of a reset,
+  // but give up and drop the connection if it keeps sending far past the limit.
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let over = Number(req.headers['content-length']) > limit;
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) over = true;
+      if (!over) chunks.push(c);
+      else if (size > limit * 4) { req.destroy(); reject(new HttpError(413, 'Request body too large')); }
+    });
+    req.on('end', () => (over ? reject(new HttpError(413, 'Request body too large')) : resolve(Buffer.concat(chunks))));
+    req.on('error', reject);
+  });
 }
 async function readBody(req, limit) {
   const raw = await readRaw(req, limit);
@@ -183,7 +191,7 @@ async function startRun(user, workflow, input, req) {
   await fs.mkdir(workspaceDir, { recursive: true });
   let runId = null;
   const run = new Run({
-    workflow: wf, input: String(input ?? ''), tools, workspaceDir, initialMemory, userId: user.id,
+    workflow: wf, input: String(input ?? ''), tools, workspaceDir, initialMemory, userId: user.id, userRole: user.role,
     meter: (c) => credits.charge(user.id, { runId, ...c }),
     services: { rag: rag.forUser(user.id) },
   });
@@ -270,6 +278,7 @@ route('POST', '/api/admin/users/:id/credits', async ({ user, params, body, req }
 }, { admin: true });
 route('POST', '/api/admin/users/:id/disable', async ({ user, params, body, req }) => {
   const disabled = body.disabled !== false;
+  if (disabled && params.id === user.id) throw new HttpError(400, 'You cannot disable your own account');
   await db.query('update users set disabled=$2 where id=$1', [params.id, disabled]);
   if (disabled) await auth.destroyAllSessions(params.id);
   await audit.log({ userId: params.id, actor: 'admin', action: disabled ? 'admin.disable_user' : 'admin.enable_user', targetType: 'user', targetId: params.id, meta: { by: user.id }, req: reqInfo(req) });
@@ -281,7 +290,7 @@ route('GET', '/api/meta', async ({ user }) => {
   const m = mcp.status();
   const admin = user.role === 'admin';
   return {
-    models: listModels(), providers: providerStatus(), tools: describeTools(tools), workspace: admin ? WORKSPACE : null,
+    models: listModels(), providers: providerStatus(), tools: describeTools(tools).filter((t) => admin || !tools.get(t.name)?.adminsOnly), workspace: admin ? WORKSPACE : null,
     // Commands, URLs and stderr of operator MCP servers are for admins only.
     mcp: { ...m, configFile: admin ? m.configFile : null, servers: m.servers.map((s) => (admin ? s : { name: s.name, status: s.status, toolCount: s.toolCount, approval: s.approval, transport: s.transport })) },
     pricing: pricing(),
@@ -524,11 +533,15 @@ async function serveStatic(req, res, pathname) {
   let rel = pathname;
   if (rel.startsWith('/shared/')) { base = path.join(ROOT, 'shared'); rel = rel.slice('/shared'.length); }
   else if (rel.startsWith('/docs/')) { base = path.join(ROOT, 'docs'); rel = rel.slice('/docs'.length); }
-  if (rel === '/index.html') return redirect(res, '/app'); // the app lives at /app
+  // Page files by name go through their routes, so private pages keep their sign-in gate.
+  const pageAlias = { '/index.html': '/app', '/account.html': '/account', '/knowledge.html': '/knowledge', '/login.html': '/login', '/landing.html': '/' };
+  if (base === path.join(ROOT, 'public') && pageAlias[rel]) return redirect(res, pageAlias[rel]);
   const file = path.resolve(base, '.' + rel);
   if (file !== base && !file.startsWith(base + path.sep)) return json(res, 403, { error: 'Forbidden' });
   return serveFile(res, file);
 }
+
+const decode = (s) => { try { return decodeURIComponent(s); } catch { throw new HttpError(400, 'Malformed URL'); } };
 
 // ------------------------------------------------------------ server
 const server = http.createServer(async (req, res) => {
@@ -541,7 +554,7 @@ const server = http.createServer(async (req, res) => {
     user = await auth.userFromRequest(req);
     const page = await handlePages(req, res, url, user);
     if (page !== false) return;
-    if (!url.pathname.startsWith('/api/')) return await serveStatic(req, res, decodeURIComponent(url.pathname));
+    if (!url.pathname.startsWith('/api/')) return await serveStatic(req, res, decode(url.pathname));
 
     const sse = /^\/api\/runs\/([^/]+)\/events$/.exec(url.pathname);
     if (sse && req.method === 'GET') {
@@ -556,7 +569,7 @@ const server = http.createServer(async (req, res) => {
       if (!r.public && !user) throw new HttpError(401, 'Sign in required');
       if (r.admin && user.role !== 'admin') throw new HttpError(403, 'Admins only');
       apiLimit(user?.id || clientIp(req));
-      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      const params = Object.fromEntries(r.keys.map((k, i) => [k, decode(m[i + 1])]));
       let body = {};
       let raw = null;
       if (['POST', 'PUT'].includes(req.method)) {
