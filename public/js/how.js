@@ -31,6 +31,7 @@ function splitRow(line) {
 export function render(md) {
   const lines = md.replace(/\r/g, '').split('\n');
   const out = [], headings = [];
+  const used = new Map(); // GitHub de-duplicates repeated heading ids as id, id-1, id-2…
   let i = 0, diagram = 0;
   const isTableSep = (l) => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l || '');
   const startsBlock = (l) => /^(#{1,4}\s|```|>|\s*[-*]\s|\s*\d+\.\s|---+\s*$|\|)/.test(l);
@@ -55,7 +56,10 @@ export function render(md) {
 
     const hd = /^(#{1,4})\s+(.*)$/.exec(line);
     if (hd) {
-      const level = hd[1].length, text = hd[2].trim(), id = slug(text);
+      const level = hd[1].length, text = hd[2].trim(), base = slug(text);
+      const n = used.get(base) || 0;
+      used.set(base, n + 1);
+      const id = n ? `${base}-${n}` : base;
       if (level <= 3) headings.push({ level, text: text.replace(/[`*]/g, ''), id });
       out.push(`<h${level} id="${id}"><a class="anchor" href="#${id}" aria-label="Link to this section">#</a>${inline(text)}</h${level}>`);
       i++; continue;
