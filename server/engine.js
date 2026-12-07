@@ -507,7 +507,7 @@ export class Run {
     const grant = grants.find((g) => g.name === use.name);
     if (!tool || !grant) return deny(`tool "${use.name}" is not granted to this agent`);
     if (overBudget) return deny(`tool-call budget of ${maxCalls} exhausted`, 'budget');
-    if (grant.approval) {
+    if (grant.approval || tool.requireApproval) { // requireApproval: set by the operator (mcp.json), not the workflow
       const ok = await this.requestApproval(node, use);
       if (!ok) return deny('a human reviewer rejected this call', 'approval');
     }

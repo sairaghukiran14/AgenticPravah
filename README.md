@@ -6,7 +6,7 @@ Zero dependencies — Node ≥ 20 and a browser.
 
 ```bash
 npm start            # http://127.0.0.1:4710
-npm test             # engine, loops, MCP, tools, provider, server and docs tests (also run in CI)
+npm test             # engine, loops, MCP, tools, security, provider, server and docs tests (also run in CI)
 ```
 
 To use real Claude models, start the server with a key (it never reaches the browser):
@@ -15,7 +15,7 @@ To use real Claude models, start the server with a key (it never reaches the bro
 ANTHROPIC_API_KEY=sk-ant-… npm start
 ```
 
-Without a key everything still runs on the built-in **Simulator** model, so you can explore the whole system offline. Three example workflows are seeded on first start; in **Workflow → Set model for all agents** you can switch them to Claude in one click.
+Without a key everything still runs on the built-in **Simulator** model, so you can explore the whole system offline. Four example workflows are added on first start (and new examples reach existing installs once; ones you delete stay deleted); in **Workflow → Set model for all agents** you can switch them to Claude in one click.
 
 **New here?** Open **How it works** in the top bar (or `/how-it-works.html`) for the architecture, data-flow and system-design diagrams, how an agent starts and ends, how memory works, and every architectural decision with how to verify it. It is rendered from [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
@@ -59,10 +59,10 @@ Every denial is a trace event and is returned to the model as a tool error so it
 
 ## Architecture
 
-Full write-up with diagrams, the decision log (AD-01…AD-30), limits, failure modes and a review checklist: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Full write-up with diagrams, the decision log (AD-01…AD-44), limits, failure modes and a review checklist: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ```
-shared/   expr.js  graph.js  scope.js     ← used by BOTH server and browser (validation, expressions, templates)
+shared/   expr.js  graph.js  schema.js  scope.js  ← used by BOTH server and browser (validation, expressions, templates)
 server/   engine.js   DAG scheduler, agent/tool loop, approvals, tracing
           providers.js  Anthropic + offline Simulator behind one interface
           tools.js    sandboxed tool registry      memory.js  shared blackboard
@@ -80,6 +80,8 @@ This is a local developer tool that can run tools on your machine.
 
 - Binds to `127.0.0.1` only; mutating requests with a foreign `Origin` are rejected so a web page you visit can't drive it.
 - The API key is read from the server environment only.
+- `http_fetch` only reaches hosts on the agent's allow-list; private and loopback addresses are blocked, and the connection goes to the exact address that was checked (no DNS-rebinding window). Redirects are checked hop by hop.
+- Workflow JSON is shape-checked on save, import and run; a bad file is refused with a list of what is wrong.
 - Anyone who can reach the port can run workflows — don't expose it to a network.
 
 ## MCP tools
@@ -95,12 +97,12 @@ Agents can use tools from any [MCP](https://modelcontextprotocol.io) server. Lis
 }
 ```
 
-Then **Workflow → MCP servers → Reload**. Each server's tools appear in the agent inspector as `mcp__<server>__<tool>` and are granted per agent like built-in tools: same approvals, budgets, trace and result clipping. Tools the server does not mark read-only start as **ask**.
+Then **Workflow → MCP servers → Reload**. Each server's tools appear in the agent inspector as `mcp__<server>__<tool>` and are granted per agent like built-in tools: same approvals, budgets, trace and result clipping. Tools the server does not mark read-only start as **ask**. Don't trust a server's read-only claims? Add `"approval": "always"` to it: every call of every tool of that server then waits for you, and no workflow can turn that off.
 
 - Servers are defined **only** in that file, never in a workflow, so importing a workflow cannot start programs.
 - stdio servers get a minimal environment; pass what they need under `env` (`${VAR}` reads from Pravah's environment).
 - Supported: tools over stdio and Streamable HTTP. Not yet: resources, prompts, sampling, OAuth sign-in.
-- `examples/mcp/demo-server.mjs` is a ~100-line MCP server with no dependencies you can copy.
+- `examples/mcp/demo-server.mjs` is a ~100-line MCP server with no dependencies you can copy. The **MCP tools demo** example workflow uses it (runs offline on the Simulator).
 
 ## Reliability and cost guards
 

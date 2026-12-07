@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import http from 'node:http';
+import https from 'node:https';
 import { parse, evaluate, MATH_FUNCTIONS, MATH_SCOPE } from '../shared/expr.js';
 import { keyAllowed } from './memory.js';
 
@@ -29,40 +31,81 @@ export function isPrivateAddress(addr) {
     const [a, b] = addr.split('.').map(Number);
     return (
       a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+      (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) || a >= 224
     );
   }
   if (net.isIPv6(addr)) {
     const l = addr.toLowerCase();
     if (l.startsWith('::ffff:')) return isPrivateAddress(l.slice(7));
+    if (l.startsWith('64:ff9b:')) return true; // NAT64 can reach IPv4 private space
     return l === '::1' || l === '::' || l.startsWith('fc') || l.startsWith('fd') || l.startsWith('fe8') || l.startsWith('fe9') || l.startsWith('fea') || l.startsWith('feb');
   }
   return true;
 }
 
-async function guardedFetch(rawUrl, allowedHosts, signal, hops = 0) {
+/**
+ * DNS-rebinding-safe lookup: the addresses checked here are the addresses the socket connects to.
+ * (Checking with one lookup and then letting fetch() resolve again would let a hostile DNS server
+ * answer "public" to the check and "127.0.0.1" to the connection.)
+ */
+function pinnedLookup(resolve, isBlocked) {
+  return (hostname, opts, cb) => {
+    resolve(hostname).then((addrs) => {
+      if (!addrs.length) return cb(Object.assign(new Error(`Could not resolve ${hostname}`), { code: 'ENOTFOUND' }));
+      const bad = addrs.find((a) => isBlocked(a.address));
+      if (bad) return cb(new PermissionError(`"${hostname}" resolves to a private/loopback address (${bad.address}); blocked`));
+      if (opts?.all) return cb(null, addrs);
+      cb(null, addrs[0].address, addrs[0].family);
+    }, cb);
+  };
+}
+
+/** One GET with node:http(s), body capped at MAX_FETCH (+1 to detect truncation). */
+function getOnce(url, { lookup, signal }) {
+  return new Promise((resolve, reject) => {
+    const mod = url.protocol === 'https:' ? https : http;
+    const req = mod.request(url, {
+      method: 'GET', lookup, signal, agent: false,
+      headers: { 'user-agent': 'AgenticPravah/0.1', accept: 'text/*,application/json;q=0.9,*/*;q=0.5', 'accept-encoding': 'identity' },
+    }, (res) => {
+      const chunks = [];
+      let size = 0;
+      res.on('data', (c) => {
+        chunks.push(c);
+        size += c.length;
+        if (size > MAX_FETCH) res.destroy(); // enough: we only keep MAX_FETCH
+      });
+      const done = () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) });
+      res.on('end', done);
+      res.on('close', done);
+      res.on('error', (e) => (size > MAX_FETCH ? done() : reject(e)));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function guardedFetch(rawUrl, allowedHosts, signal, net0, hops = 0) {
   let url;
   try { url = new URL(rawUrl); } catch { throw new Error(`Invalid URL: ${rawUrl}`); }
   if (!['http:', 'https:'].includes(url.protocol)) throw new PermissionError(`Protocol ${url.protocol} is not allowed`);
   if (!hostAllowed(url.hostname, allowedHosts)) {
     throw new PermissionError(`Host "${url.hostname}" is not in this agent's allowed hosts`);
   }
-  const addrs = net.isIP(url.hostname) ? [{ address: url.hostname }] : await dns.lookup(url.hostname, { all: true });
-  if (addrs.some((a) => isPrivateAddress(a.address))) {
-    throw new PermissionError(`"${url.hostname}" resolves to a private/loopback address; blocked`);
-  }
-  const res = await fetch(url, {
-    redirect: 'manual',
+  const host = url.hostname.replace(/^\[|\]$/g, '');
+  if (net.isIP(host) && net0.isBlocked(host)) throw new PermissionError(`"${host}" is a private/loopback address; blocked`);
+  const res = await getOnce(url, {
+    lookup: pinnedLookup(net0.resolve, net0.isBlocked),
     signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)].filter(Boolean)),
-    headers: { 'user-agent': 'AgenticPravah/0.1', accept: 'text/*,application/json;q=0.9,*/*;q=0.5' },
   });
-  if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+  if (res.status >= 300 && res.status < 400 && res.headers.location) {
     if (hops >= 3) throw new Error('Too many redirects');
-    return guardedFetch(new URL(res.headers.get('location'), url).toString(), allowedHosts, signal, hops + 1);
+    // every hop is checked again: allow-list, protocol, address
+    return guardedFetch(new URL(res.headers.location, url).toString(), allowedHosts, signal, net0, hops + 1);
   }
-  const buf = Buffer.from(await res.arrayBuffer());
-  const text = buf.subarray(0, MAX_FETCH).toString('utf8');
-  return `HTTP ${res.status}\n${text}${buf.length > MAX_FETCH ? '\n…[truncated]' : ''}`;
+  const text = res.body.subarray(0, MAX_FETCH).toString('utf8');
+  return `HTTP ${res.status}\n${text}${res.body.length > MAX_FETCH ? '\n…[truncated]' : ''}`;
 }
 
 // ---------- filesystem sandbox ----------
@@ -85,7 +128,15 @@ async function resolveInWorkspace(root, rel, { mustExist = false } = {}) {
 
 const str = (v) => (typeof v === 'string' ? v : JSON.stringify(v));
 
-export function createTools({ workspaceDir }) {
+const systemResolve = (hostname) => dns.lookup(hostname, { all: true });
+
+/**
+ * @param {object} o
+ * @param {string} o.workspaceDir
+ * @param {object} [o.network]  tests only: { resolve(hostname) → [{address, family}], isBlocked(address) }
+ */
+export function createTools({ workspaceDir, network = {} }) {
+  const net0 = { resolve: network.resolve || systemResolve, isBlocked: network.isBlocked || isPrivateAddress };
   const tools = new Map();
   const add = (t) => tools.set(t.name, t);
 
@@ -130,7 +181,7 @@ export function createTools({ workspaceDir }) {
     description: 'HTTP GET a URL and return the response text. Only hosts allowed on the agent are reachable; private addresses are always blocked.',
     input_schema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] },
     async run({ url }, ctx) {
-      return guardedFetch(String(url), ctx.permissions.allowedHosts, ctx.signal);
+      return guardedFetch(String(url), ctx.permissions.allowedHosts, ctx.signal, net0);
     },
   });
 
@@ -217,5 +268,5 @@ export function createTools({ workspaceDir }) {
 
 /** Public description of tools for the UI / model. */
 export function describeTools(tools) {
-  return [...tools.values()].map(({ name, description, risk, input_schema, source }) => ({ name, description, risk, input_schema, ...(source ? { source: { type: source.type, server: source.server, tool: source.tool } } : {}) }));
+  return [...tools.values()].map(({ name, description, risk, input_schema, source, requireApproval }) => ({ name, description, risk, input_schema, ...(requireApproval ? { requireApproval: true } : {}), ...(source ? { source: { type: source.type, server: source.server, tool: source.tool } } : {}) }));
 }
