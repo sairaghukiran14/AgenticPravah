@@ -1153,7 +1153,7 @@ shared/   expr.js  graph.js  scope.js          used by server and browser
 server/   server.js  engine.js  providers.js  tools.js  memory.js  store.js  runlog.js  seeds.js
 public/   index.html  how-it-works.html  css/  js/ (main store canvas inspector panels run topbar palette util api)
 docs/     ARCHITECTURE.md                      this document (also rendered at /how-it-works.html)
-test/     engine.test.js  hardening.test.js  server.test.js
+test/     engine.test.js  hardening.test.js  server.test.js  docs.test.js
 data/     workflows/  runs/  memory/           created at runtime (runs/ also holds *.events.ndjson while a run is live)
 workspace/                                     the only place agent file tools can touch
 ```
