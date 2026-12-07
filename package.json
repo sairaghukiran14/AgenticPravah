@@ -1,0 +1,15 @@
+{
+  "name": "agentic-pravah",
+  "version": "0.1.0",
+  "description": "Agentic Workflow Operating System — a visual environment to build, configure and execute multi-agent workflows.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.js",
+    "dev": "node --watch server/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
